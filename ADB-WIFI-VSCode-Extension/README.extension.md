@@ -41,5 +41,5 @@ Windows 10 / 11、VS Code 1.100 及以上、Android 11 及以上手机，以及�
 | 设置项 | 说明 |
 | --- | --- |
 | `adbWifi.adbPath` | ADB 可执行文件或目录，留空时自动查找 |
-| `adbWifi.serverPort` | ADB 服务端口，默认 5038 |
+| `adbWifi.serverPort` | ADB 服务端口，默认 5037 |
 | `adbWifi.refreshInterval` | 状态刷新间隔，默认 2000 毫秒 |

@@ -41,50 +41,6 @@
 
   function post(payload) { vscode.postMessage(payload); }
 
-  const ANIM_MS = 260;
-const ANIM_EASING = "cubic-bezier(0.2, 0.75, 0.25, 1)";
-
-  function animateHeight(element, open, immediate) {
-    if (!element) return;
-    const token = String(Date.now()) + "-" + String(Math.random());
-    element.dataset.animToken = token;
-    element.style.transition = "";
-    if (immediate === true) {
-      element.hidden = !open;
-      element.style.maxHeight = "";
-      element.style.overflow = "";
-      element.style.willChange = "";
-      element.style.contain = "";
-      return;
-    }
-    const finish = function () {
-      if (element.dataset.animToken !== token) return;
-      element.style.transition = "";
-      element.style.maxHeight = "";
-      element.style.overflow = "";
-      element.style.willChange = "";
-      element.style.contain = "";
-      if (!open) element.hidden = true;
-    };
-    element.style.overflow = "hidden";
-    element.style.willChange = "max-height";
-    element.style.contain = "layout paint";
-    if (open) {
-      element.hidden = false;
-      const target = element.scrollHeight;
-      element.style.maxHeight = "0px";
-      void element.offsetHeight;
-      element.style.transition = "max-height " + ANIM_MS + "ms " + ANIM_EASING;
-      element.style.maxHeight = target + "px";
-    } else {
-      if (element.hidden) return;
-      element.style.maxHeight = element.scrollHeight + "px";
-      void element.offsetHeight;
-      element.style.transition = "max-height " + ANIM_MS + "ms " + ANIM_EASING;
-      element.style.maxHeight = "0px";
-    }
-    setTimeout(finish, ANIM_MS + 30);
-  }
   function showToast(level, text) {
     let toast = document.getElementById("toast");
     if (toast === null) {
@@ -571,8 +527,11 @@ const ANIM_EASING = "cubic-bezier(0.2, 0.75, 0.25, 1)";
     line.appendChild(collapsedActions);
     card.appendChild(line);
 
+    const extraCollapse = el("div", "device-extra-collapse");
     const extra = el("div", "device-extra");
     extra.hidden = !open;
+    extra.inert = !open;
+    extra.setAttribute("aria-hidden", open ? "false" : "true");
     const details = el("div", "device-details");
     details.appendChild(deviceDetail("品牌 / 型号", [group.brand, group.model].filter(Boolean).join(" / ") || "—"));
     details.appendChild(deviceDetail("连接", group.connectionSummary || "—"));
@@ -581,16 +540,34 @@ const ANIM_EASING = "cubic-bezier(0.2, 0.75, 0.25, 1)";
     const allActions = buildAllActions(group);
     allActions.classList.add("expanded-actions");
     extra.appendChild(allActions);
-    card.appendChild(extra);
+    extraCollapse.appendChild(extra);
+    card.appendChild(extraCollapse);
+
+    let collapseTimer = null;
+    function finishCollapse() {
+      if (!card.classList.contains("open")) {
+        clearTimeout(collapseTimer);
+        extra.hidden = true;
+      }
+    }
+    extraCollapse.addEventListener("transitionend", function (event) {
+      if (event.target === extraCollapse && event.propertyName === "grid-template-rows") finishCollapse();
+    });
 
     head.addEventListener("click", function () {
       if (openDevices.has(group.key)) openDevices.delete(group.key);
       else openDevices.add(group.key);
       const active = openDevices.has(group.key);
+      if (active) {
+        clearTimeout(collapseTimer);
+        extra.hidden = false;
+      }
       card.classList.toggle("open", active);
       head.setAttribute("aria-expanded", active ? "true" : "false");
       collapsedActions.hidden = active;
-      animateHeight(extra, active, false);
+      extra.inert = !active;
+      extra.setAttribute("aria-hidden", active ? "false" : "true");
+      if (!active) collapseTimer = setTimeout(finishCollapse, 320);
     });
     return card;
   }

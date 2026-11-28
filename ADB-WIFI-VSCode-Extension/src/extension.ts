@@ -81,7 +81,7 @@ function readOptions(output: vscode.OutputChannel, context: vscode.ExtensionCont
   const config = vscode.workspace.getConfiguration("adbWifi");
   return {
     adbPath: config.get<string>("adbPath", ""),
-    serverPort: config.get<number>("serverPort", 5038),
+    serverPort: config.get<number>("serverPort", 5037),
     refreshInterval: config.get<number>("refreshInterval", 2000),
     log: (message: string) => output.appendLine("[" + new Date().toLocaleTimeString("zh-CN", { hour12: false }) + "] " + message),
     deviceProfiles: {

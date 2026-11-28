@@ -1843,6 +1843,22 @@ button {
 }
 
 /* 展开设备：现代信息卡 + 底部操作区 */
+.device-extra-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  overflow: hidden;
+  transition: grid-template-rows 280ms cubic-bezier(0.2, 0.75, 0.25, 1);
+}
+
+.device-card.open .device-extra-collapse {
+  grid-template-rows: 1fr;
+}
+
+.device-extra-collapse > .device-extra {
+  min-height: 0;
+  overflow: hidden;
+}
+
 .device-extra {
   padding: 6px 10px 9px;
   gap: 8px;
@@ -1913,8 +1929,12 @@ button {
 
 /* 展开设备信息压缩：单行 label + value */
 .device-extra {
-  padding: 4px 8px 8px;
+  padding: 0 8px;
   gap: 5px;
+}
+
+.device-card.open .device-extra {
+  padding: 4px 8px 8px;
 }
 
 .device-details {
