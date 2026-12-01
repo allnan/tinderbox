@@ -52,17 +52,36 @@ const numberStyle = TextStyle(
   letterSpacing: -0.8,
 );
 
+/// Formats a count with the Chinese 万 unit: 10,000 and above becomes "X万";
+/// below that, plain digits with no thousands separators.
 String formatNumber(num value, {int decimals = 2}) {
-  final fixed = value.toStringAsFixed(decimals);
+  if (value.abs() >= 10000) {
+    return '${_trimNumber((value / 10000).toStringAsFixed(2))}万';
+  }
+  return _trimNumber(value.toStringAsFixed(decimals));
+}
+
+/// Plain integer text without grouping, for composite labels that append
+/// their own decimal part.
+String formatInteger(num value) => value.truncate().toString();
+
+/// Formats a count the Chinese way: 10,000 and above becomes "X万",
+/// below that plain digits without thousands separators.
+String formatWan(num value, {int decimals = 2}) {
+  final abs = value.abs();
+  final body = abs >= 10000
+      ? '${_trimNumber((value / 10000).toStringAsFixed(decimals))}万'
+      : _trimNumber(value.toStringAsFixed(decimals));
+  return body;
+}
+
+String signedWan(num value) => '${value > 0 ? '+' : ''}${formatWan(value)}';
+
+String _trimNumber(String fixed) {
   final cleaned = fixed.contains('.')
       ? fixed.replaceFirst(RegExp(r'\.?0+$'), '')
       : fixed;
-  final parts = (cleaned.isEmpty || cleaned == '-0' ? '0' : cleaned).split('.');
-  parts[0] = parts[0].replaceAllMapped(
-    RegExp(r'(\d)(?=(\d{3})+(?!\d))'),
-    (m) => '${m[1]},',
-  );
-  return parts.join('.');
+  return cleaned.isEmpty || cleaned == '-0' ? '0' : cleaned;
 }
 
 String signedNumber(num value) =>
@@ -70,7 +89,7 @@ String signedNumber(num value) =>
 
 String formatFixedNumber(num value) {
   final parts = value.toStringAsFixed(2).split('.');
-  return '${formatNumber(int.parse(parts.first), decimals: 0)}.${parts.last}';
+  return '${int.parse(parts.first)}.${parts.last}';
 }
 
 String shortDate(DateTime date) => '${date.month}/${date.day}';

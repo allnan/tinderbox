@@ -39,9 +39,7 @@ class BudgetCard extends StatelessWidget {
       valid
           ? TextSpan(
               children: [
-                TextSpan(
-                  text: formatNumber(int.parse(totalParts.first), decimals: 0),
-                ),
+                TextSpan(text: formatInteger(int.parse(totalParts.first))),
                 TextSpan(
                   text: '.${totalParts.last}',
                   style: TextStyle(
@@ -240,19 +238,6 @@ class BudgetCard extends StatelessWidget {
                 ),
             ],
           ),
-          const SizedBox(height: 14),
-          Text(
-            !valid
-                ? '填写完整的非负整数后显示结果'
-                : character
-                ? '合并折算后余 ${formatNumber(budget.characterRemainder)} 玉 · 距下 1 抽还差 ${formatNumber(500 - budget.characterRemainder)} 玉'
-                : '余 ${formatNumber(budget.weaponRemainder)} 配额 · 距下次十连还差 ${formatNumber(1980 - budget.weaponRemainder)}',
-            style: const TextStyle(
-              fontSize: 11,
-              color: AppColors.muted,
-              height: 1.6,
-            ),
-          ),
         ],
       ),
     );
@@ -291,12 +276,6 @@ class ResourceInputCard extends StatelessWidget {
             ResourceKind.oroberyl => amount / 500,
             ResourceKind.quota => amount / 198,
           };
-    final conversion = switch (kind) {
-      ResourceKind.permits => '1 张凭证 = 1 抽角色',
-      ResourceKind.originium => '1 枚 = 75 玉 / 25 配额',
-      ResourceKind.oroberyl => '500 玉 = 1 抽角色',
-      ResourceKind.quota => '1,980 配额 = 10 抽武库',
-    };
     final isOriginium = kind == ResourceKind.originium;
     final equivalentLabel = isOriginium && use == OriginiumUse.reserve
         ? '保留源石'
@@ -379,13 +358,6 @@ class ResourceInputCard extends StatelessWidget {
               color: accent,
             ),
           ),
-          if (!compact) ...[
-            const SizedBox(height: 5),
-            Text(
-              conversion,
-              style: const TextStyle(fontSize: 10, color: AppColors.muted),
-            ),
-          ],
         ],
       ),
     );

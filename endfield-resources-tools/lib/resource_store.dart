@@ -24,7 +24,8 @@ class PortableResourceStore extends ResourceStore {
   String? _lastRaw;
   bool _loaded = false;
   bool _recovered = false;
-  String? _legacyRaw;
+  String? _upgradeRaw;
+  int? _upgradeFromVersion;
 
   ResourceLedger _decode(String raw) {
     final decoded = jsonDecode(raw);
@@ -34,7 +35,12 @@ class PortableResourceStore extends ResourceStore {
       throw UnsupportedError('数据来自较新版本，请使用相应版本打开。原文件已保留。');
     }
     final ledger = ResourceLedger.fromJson(decoded);
-    if (decoded['schemaVersion'] == 1) _legacyRaw = raw;
+    if (decoded is Map<String, dynamic> &&
+        decoded['schemaVersion'] is int &&
+        (decoded['schemaVersion'] as int) < ResourceLedger.schemaVersion) {
+      _upgradeRaw = raw;
+      _upgradeFromVersion = decoded['schemaVersion'] as int;
+    }
     return ledger;
   }
 
@@ -47,7 +53,8 @@ class PortableResourceStore extends ResourceStore {
   @override
   Future<ResourceLedger> load() async {
     _loaded = false;
-    _legacyRaw = null;
+    _upgradeRaw = null;
+    _upgradeFromVersion = null;
     _lastRaw = await file.exists() ? await file.readAsString() : null;
     _recovered = false;
     try {
@@ -91,10 +98,17 @@ class PortableResourceStore extends ResourceStore {
           '${const JsonEncoder.withIndent('  ').convert(ledger.toJson())}\n';
       final temporary = File('${file.path}.tmp');
       await temporary.writeAsString(raw, flush: true);
-      if (_legacyRaw != null) {
-        final original = File('${file.path}.pre-v2.bak');
+      if (_upgradeRaw != null) {
+        // Keep the original file of the previous schema, once, so a rollback
+        // never has to reconstruct it from the last-save backup.
+        final name = switch (_upgradeFromVersion) {
+          1 => '.pre-v2.bak',
+          2 => '.pre-v3.bak',
+          _ => '.pre-v4.bak',
+        };
+        final original = File('${file.path}$name');
         if (!await original.exists()) {
-          await original.writeAsString(_legacyRaw!, flush: true);
+          await original.writeAsString(_upgradeRaw!, flush: true);
         }
       }
       if (current != null) {
@@ -109,7 +123,8 @@ class PortableResourceStore extends ResourceStore {
       await temporary.rename(file.path);
       _lastRaw = raw;
       _recovered = false;
-      _legacyRaw = null;
+      _upgradeRaw = null;
+      _upgradeFromVersion = null;
     } finally {
       await lock.close();
     }

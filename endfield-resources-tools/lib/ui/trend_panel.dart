@@ -17,7 +17,7 @@ class TrendPanel extends StatefulWidget {
 
 class _TrendPanelState extends State<TrendPanel> {
   ResourceKind _kind = ResourceKind.oroberyl;
-  TrendMode _mode = TrendMode.change;
+  TrendMode _mode = TrendMode.both;
   int _range = 30;
   int? _selected;
 
@@ -30,22 +30,16 @@ class _TrendPanelState extends State<TrendPanel> {
       today: widget.today,
       rangeDays: _range,
     );
-    final selected = points.isEmpty
-        ? null
-        : points[(_selected ?? points.length - 1).clamp(0, points.length - 1)];
     final accent = AppColors.resource(_kind);
+    final compact = MediaQuery.sizeOf(context).width < 560;
 
     return SurfacePanel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 16,
-            runSpacing: 12,
-            children: [
-              Row(
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final title = Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const Icon(
@@ -56,98 +50,49 @@ class _TrendPanelState extends State<TrendPanel> {
                   const SizedBox(width: 10),
                   Text('资源波动', style: Theme.of(context).textTheme.titleLarge),
                 ],
-              ),
-              SegmentedButton<int>(
-                segments: const [
-                  ButtonSegment(value: 7, label: Text('7 天')),
-                  ButtonSegment(value: 30, label: Text('30 天')),
-                  ButtonSegment(value: 0, label: Text('全部')),
+              );
+              final controls = _combinedControls(
+                narrow: constraints.maxWidth < 380,
+              );
+              final chips = _kindChips();
+              if (constraints.maxWidth >= 860) {
+                return Row(
+                  children: [
+                    title,
+                    const SizedBox(width: 18),
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: chips,
+                      ),
+                    ),
+                    controls,
+                  ],
+                );
+              }
+              if (constraints.maxWidth >= 520) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(children: [title, const Spacer(), controls]),
+                    const SizedBox(height: 10),
+                    chips,
+                  ],
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  title,
+                  const SizedBox(height: 10),
+                  chips,
+                  const SizedBox(height: 8),
+                  Align(alignment: Alignment.centerRight, child: controls),
                 ],
-                selected: {_range},
-                showSelectedIcon: false,
-                style: const ButtonStyle(
-                  visualDensity: VisualDensity.compact,
-                  textStyle: WidgetStatePropertyAll(
-                    TextStyle(fontFamily: 'Microsoft YaHei UI', fontSize: 11),
-                  ),
-                ),
-                onSelectionChanged: (values) => setState(() {
-                  _range = values.first;
-                  _selected = null;
-                }),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 7,
-            runSpacing: 7,
-            children: [
-              for (final kind in ResourceKind.values)
-                ChoiceChip(
-                  key: ValueKey('chart-${kind.name}'),
-                  label: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ResourceIcon(kind: kind, size: 16),
-                      const SizedBox(width: 4),
-                      Text(kind.shortLabel),
-                    ],
-                  ),
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  labelPadding: const EdgeInsets.symmetric(horizontal: 4),
-                  selected: kind == _kind,
-                  showCheckmark: false,
-                  labelStyle: TextStyle(
-                    fontSize: 11,
-                    color: kind == _kind
-                        ? AppColors.resource(kind)
-                        : AppColors.muted,
-                  ),
-                  selectedColor: AppColors.resource(
-                    kind,
-                  ).withValues(alpha: .15),
-                  side: const BorderSide(color: AppColors.line),
-                  onSelected: (_) => setState(() {
-                    _kind = kind;
-                    _selected = null;
-                  }),
-                ),
-            ],
+              );
+            },
           ),
           const SizedBox(height: 12),
-          Wrap(
-            spacing: 14,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              for (final mode in TrendMode.values)
-                TextButton(
-                  key: ValueKey('mode-${mode.name}'),
-                  onPressed: () => setState(() {
-                    _mode = mode;
-                    _selected = null;
-                  }),
-                  style: TextButton.styleFrom(
-                    foregroundColor: _mode == mode
-                        ? AppColors.text
-                        : AppColors.muted,
-                    padding: const EdgeInsets.symmetric(horizontal: 2),
-                    textStyle: TextStyle(
-                      fontFamily: 'Microsoft YaHei UI',
-                      fontSize: 12,
-                      fontWeight: _mode == mode
-                          ? FontWeight.w700
-                          : FontWeight.w400,
-                    ),
-                  ),
-                  child: Text(mode == TrendMode.change ? '区间净变化' : '余额走势'),
-                ),
-              Text(
-                '单位：${_kind.unit}',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
-          ),
           if (points.isEmpty)
             SizedBox(
               height: 220,
@@ -169,9 +114,9 @@ class _TrendPanelState extends State<TrendPanel> {
                     ),
                     const SizedBox(height: 15),
                     Text(
-                      _mode == TrendMode.change
-                          ? '当前范围内至少需要两个游戏日的有效记录'
-                          : '这个时间范围还没有记录',
+                      _mode == TrendMode.balance
+                          ? '这个时间范围还没有记录'
+                          : '当前范围内至少需要两个游戏日的有效记录',
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                         color: AppColors.muted,
@@ -188,8 +133,8 @@ class _TrendPanelState extends State<TrendPanel> {
               ),
             )
           else ...[
-            if (_mode == TrendMode.change) ...[
-              _averageSummary(points, accent),
+            if (_mode != TrendMode.balance) ...[
+              _summary(points, accent, compact: compact),
               const SizedBox(height: 8),
             ],
             SizedBox(
@@ -208,119 +153,491 @@ class _TrendPanelState extends State<TrendPanel> {
                     }
                   }
 
-                  return Semantics(
-                    label:
-                        '${_kind.label}${_mode == TrendMode.change ? '净变化' : '余额'}图，${points.length}个已确认数据点',
-                    child: MouseRegion(
-                      onHover: (event) => selectAt(event.localPosition),
-                      child: GestureDetector(
-                        onTapDown: (details) => selectAt(details.localPosition),
-                        child: CustomPaint(
-                          key: const ValueKey('resource-trend-chart'),
-                          size: Size(constraints.maxWidth, 195),
-                          painter: ResourceChartPainter(
-                            geometry: geometry,
-                            accent: accent,
-                            selectedIndex: (_selected ?? points.length - 1)
-                                .clamp(0, points.length - 1),
+                  final selectedPoint = _selected == null
+                      ? null
+                      : points[_selected!.clamp(0, points.length - 1)];
+                  return Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Semantics(
+                        label:
+                            '${_kind.label}${_mode == TrendMode.both ? '获取与支出' : '余额'}图，${points.length}个已确认数据点',
+                        child: MouseRegion(
+                          onHover: (event) => selectAt(event.localPosition),
+                          onExit: (_) => setState(() => _selected = null),
+                          child: GestureDetector(
+                            onTapDown: (details) =>
+                                selectAt(details.localPosition),
+                            child: CustomPaint(
+                              key: const ValueKey('resource-trend-chart'),
+                              size: Size(constraints.maxWidth, 195),
+                              painter: ResourceChartPainter(
+                                geometry: geometry,
+                                accent: accent,
+                                selectedIndex: (_selected ?? points.length - 1)
+                                    .clamp(0, points.length - 1),
+                              ),
+                            ),
                           ),
                         ),
                       ),
-                    ),
+                      if (selectedPoint != null)
+                        _selectionBubble(
+                          geometry,
+                          selectedPoint,
+                          constraints.maxWidth,
+                          accent,
+                        ),
+                    ],
                   );
                 },
               ),
             ),
-            const SizedBox(height: 10),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: AppColors.background,
-                borderRadius: BorderRadius.circular(9),
-              ),
-              child: Wrap(
-                spacing: 14,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text(
-                    selected!.previousDate == null
-                        ? displayDate(selected.date)
-                        : '${shortDate(selected.previousDate!)} → ${shortDate(selected.date)} · ${selected.intervalDays} 天',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: AppColors.muted,
-                    ),
-                  ),
-                  Text(
-                    '${_mode == TrendMode.change ? signedNumber(selected.value) : formatNumber(selected.value)} ${_kind.unit}',
-                    style: numberStyle.copyWith(
-                      fontSize: 16,
-                      color: selected.value < 0 ? AppColors.orange : accent,
-                    ),
-                  ),
-                ],
-              ),
-            ),
           ],
-          const SizedBox(height: 12),
-          const Text(
-            '每天 04:00 切换游戏日，每日取最后一条有效记录。净变化包含获取与消耗，漏记不补值。',
-            style: TextStyle(fontSize: 11, height: 1.6, color: AppColors.muted),
-          ),
         ],
       ),
     );
   }
 
-  Widget _averageSummary(List<TrendPoint> points, Color accent) {
-    final start = points.first.previousDate!;
-    final end = points.last.date;
-    final days = daysBetween(start, end);
+  Widget _combinedControls({required bool narrow}) {
+    final rangeSegments = <Widget>[
+      for (final option in const [(7, '7 天'), (30, '30 天'), (0, '全部')])
+        _controlSegment(
+          key: ValueKey('range-${option.$1}'),
+          label: option.$2,
+          selected: _range == option.$1,
+          onTap: () => setState(() {
+            _range = option.$1;
+            _selected = null;
+          }),
+        ),
+    ];
+    final modeSegments = <Widget>[
+      for (final mode in TrendMode.values)
+        _controlSegment(
+          key: ValueKey('mode-${mode.name}'),
+          label: mode == TrendMode.both ? '获取 / 支出' : '余额走势',
+          selected: _mode == mode,
+          onTap: () => setState(() {
+            _mode = mode;
+            _selected = null;
+          }),
+        ),
+    ];
+    final content = narrow
+        ? Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Row(mainAxisSize: MainAxisSize.min, children: rangeSegments),
+              const SizedBox(height: 2),
+              Row(mainAxisSize: MainAxisSize.min, children: modeSegments),
+            ],
+          )
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ...rangeSegments,
+              Container(
+                width: 1,
+                height: 14,
+                margin: const EdgeInsets.symmetric(horizontal: 3),
+                color: AppColors.line,
+              ),
+              ...modeSegments,
+            ],
+          );
+    return content;
+  }
+
+  Widget _controlSegment({
+    required Key key,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) => InkWell(
+    key: key,
+    borderRadius: BorderRadius.circular(7),
+    onTap: onTap,
+    child: Container(
+      height: 28,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: selected ? AppColors.raised : Colors.transparent,
+        borderRadius: BorderRadius.circular(7),
+        border: Border.all(
+          color: selected ? AppColors.line : Colors.transparent,
+        ),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+          color: selected ? AppColors.text : AppColors.muted,
+        ),
+      ),
+    ),
+  );
+
+  Widget _inlineMetric(
+    String label,
+    String value,
+    Color color, {
+    required bool compact,
+  }) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Text(label, style: const TextStyle(fontSize: 10, color: AppColors.muted)),
+      const SizedBox(width: 5),
+      Text(
+        value,
+        style: numberStyle.copyWith(
+          fontSize: compact ? 14 : 15,
+          letterSpacing: 0,
+          color: color,
+        ),
+      ),
+    ],
+  );
+
+  Widget _summary(
+    List<TrendPoint> points,
+    Color accent, {
+    required bool compact,
+  }) {
+    final expense = points.fold<int>(
+      0,
+      (total, point) => total + point.expense,
+    );
     final netChange = points.fold<int>(
       0,
-      (total, point) => total + point.value,
+      (total, point) => total + (point.value - point.expense),
     );
-    final average = netChange / days;
-    const muted = TextStyle(fontSize: 11, color: AppColors.muted);
+    final gain = netChange + expense;
+    final muted = TextStyle(
+      fontSize: 11,
+      color: AppColors.muted.withValues(alpha: .8),
+    );
     return Wrap(
-      spacing: 10,
+      spacing: compact ? 8 : 12,
       runSpacing: 4,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        const Text('日均净变化', style: muted),
-        Text(
-          '${signedNumber(average)} ${_kind.unit}/天',
-          style: numberStyle.copyWith(
-            fontSize: 14,
-            color: average < 0 ? AppColors.orange : accent,
-          ),
+        _inlineMetric(
+          '获取',
+          signedNumber(gain),
+          gain < 0 ? AppColors.orange : accent,
+          compact: compact,
         ),
-        Text('${shortDate(start)} → ${shortDate(end)} · $days 天', style: muted),
+        Text('−', style: muted),
+        _inlineMetric(
+          '支出',
+          formatNumber(expense),
+          AppColors.orange,
+          compact: compact,
+        ),
+        Text('=', style: muted),
+        _inlineMetric(
+          '净变化',
+          signedNumber(netChange),
+          netChange < 0 ? AppColors.orange : accent,
+          compact: compact,
+        ),
+        Text(_kind.unit, style: muted),
       ],
     );
+  }
+
+  Widget _kindChips() => Wrap(
+    spacing: 7,
+    runSpacing: 7,
+    children: [
+      for (final kind in ResourceKind.values)
+        ChoiceChip(
+          key: ValueKey('chart-${kind.name}'),
+          label: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ResourceIcon(kind: kind, size: 16),
+              const SizedBox(width: 4),
+              Text(kind.shortLabel),
+            ],
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+          selected: kind == _kind,
+          showCheckmark: false,
+          labelStyle: TextStyle(
+            fontSize: 11,
+            color: kind == _kind ? AppColors.resource(kind) : AppColors.muted,
+          ),
+          selectedColor: AppColors.resource(kind).withValues(alpha: .15),
+          side: const BorderSide(color: AppColors.line),
+          onSelected: (_) => setState(() {
+            _kind = kind;
+            _selected = null;
+          }),
+        ),
+    ],
+  );
+
+  Widget _bubbleMetric(String label, String value, Color color) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Text(
+        label,
+        style: const TextStyle(fontSize: 9.5, color: AppColors.muted),
+      ),
+      const SizedBox(width: 4),
+      Text(
+        value,
+        style: numberStyle.copyWith(
+          fontSize: 11.5,
+          letterSpacing: 0,
+          color: color,
+        ),
+      ),
+    ],
+  );
+
+  Widget _selectionBubble(
+    ChartGeometry geometry,
+    TrendPoint selected,
+    double chartWidth,
+    Color accent,
+  ) {
+    final isBalance = _mode == TrendMode.balance;
+    final breakdown = isBalance ? null : _breakdownLabel(selected);
+    final bubbleWidth = math.min(chartWidth - 16, 210.0);
+    final anchorX = isBalance
+        ? geometry.x(selected.date)
+        : geometry.gainRect(selected).center.dx;
+    final left = (anchorX - bubbleWidth / 2)
+        .clamp(4.0, math.max(4.0, chartWidth - bubbleWidth - 4))
+        .toDouble();
+    final dateLabel = selected.previousDate == null
+        ? displayDate(selected.date)
+        : '${shortDate(selected.previousDate!)} → ${shortDate(selected.date)} · ${selected.intervalDays} 天';
+    return Positioned(
+      left: left,
+      // Anchor the bubble just above the plot, so bars stay fully readable.
+      bottom: 195.0 + 8,
+      child: IgnorePointer(
+        child: Container(
+          width: bubbleWidth,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: AppColors.raised,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: AppColors.line),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: .35),
+                blurRadius: 10,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                dateLabel,
+                style: const TextStyle(fontSize: 10, color: AppColors.muted),
+              ),
+              const SizedBox(height: 3),
+              Wrap(
+                spacing: 10,
+                runSpacing: 2,
+                children: [
+                  if (isBalance)
+                    _bubbleMetric(
+                      '余额',
+                      '${formatNumber(selected.value)} ${_kind.unit}',
+                      accent,
+                    )
+                  else ...[
+                    _bubbleMetric(
+                      '获取',
+                      '${signedNumber(selected.value)} ${_kind.unit}',
+                      selected.value < 0 ? AppColors.orange : accent,
+                    ),
+                    if (selected.expense > 0)
+                      _bubbleMetric(
+                        '支出',
+                        '${formatNumber(selected.expense)} ${_kind.unit}',
+                        AppColors.orange,
+                      ),
+                  ],
+                ],
+              ),
+              if (breakdown != null) ...[
+                const SizedBox(height: 3),
+                Text(
+                  '构成：$breakdown',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 9.5,
+                    height: 1.4,
+                    color: AppColors.muted,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  String? _breakdownLabel(TrendPoint selected) {
+    final previous = selected.previousDate;
+    if (previous == null) return null;
+    final items = [
+      for (final expense in widget.ledger.expensesInInterval(
+        previous,
+        selected.date,
+      ))
+        if (_kind.valueOf(expense.inventory) > 0) expense,
+    ];
+    if (items.isEmpty) return null;
+    final parts = [
+      for (final expense in items.take(2))
+        '${expense.title.trim().isEmpty ? '未填写事项' : expense.title.trim()}'
+            '（${_expenseEquivalent(_kind, _kind.valueOf(expense.inventory))}）',
+    ];
+    final suffix = items.length > 2 ? ' 等 ${items.length} 笔' : '';
+    return '${parts.join('、')}$suffix';
+  }
+
+  /// Rough pull equivalent for one recorded expense of [kind].
+  String _expenseEquivalent(ResourceKind kind, int amount) {
+    switch (kind) {
+      case ResourceKind.permits:
+        return '折合 $amount 抽角色';
+      case ResourceKind.oroberyl:
+        if (amount < ResourceInventory.oroberylPerPull) {
+          return '不足 1 抽';
+        }
+        final pulls = amount ~/ ResourceInventory.oroberylPerPull;
+        final rest = amount % ResourceInventory.oroberylPerPull;
+        return rest == 0
+            ? '折合 $pulls 抽角色'
+            : '折合 $pulls 抽角色 + 余 ${formatNumber(rest)} 玉';
+      case ResourceKind.originium:
+        final oroberyl = amount * ResourceInventory.oroberylPerOriginium;
+        final pulls =
+            amount *
+            ResourceInventory.oroberylPerOriginium /
+            ResourceInventory.oroberylPerPull;
+        return '折合约 ${formatNumber(oroberyl)} 玉'
+            '（${formatNumber(pulls, decimals: pulls % 1 == 0 ? 0 : 1)} 抽角色）';
+      case ResourceKind.quota:
+        if (amount < ResourceInventory.arsenalQuotaPerTenPull ~/ 10) {
+          return '不足 1 抽';
+        }
+        final tenPulls = amount ~/ ResourceInventory.arsenalQuotaPerTenPull;
+        final rest = amount % ResourceInventory.arsenalQuotaPerTenPull;
+        final pulls =
+            amount ~/ (ResourceInventory.arsenalQuotaPerTenPull ~/ 10);
+        return rest == 0
+            ? '折合 $tenPulls 次十连（$pulls 抽）'
+            : '折合 $pulls 抽 + 余 ${formatNumber(rest)} 配额';
+    }
   }
 }
 
 class ChartGeometry {
   ChartGeometry(this.points, this.mode, this.size) {
-    final values = points.map((point) => point.value);
-    minimum = math.min(0, values.reduce(math.min)).toDouble();
-    maximum = math.max(0, values.reduce(math.max)).toDouble();
+    final gains = <double>[];
+    final losses = <double>[];
+    if (mode == TrendMode.both) {
+      for (final point in points) {
+        if (point.value > 0) gains.add(point.value.toDouble());
+        if (point.expense > 0) losses.add(point.expense.toDouble());
+      }
+    } else {
+      for (final point in points) {
+        if (point.value > 0) {
+          gains.add(point.value.toDouble());
+        } else if (point.value < 0) {
+          losses.add(point.value.abs().toDouble());
+        }
+      }
+    }
+    rawMax = gains.isEmpty ? 0 : gains.reduce(math.max);
+    rawMin = losses.isEmpty ? 0 : -losses.reduce(math.max);
+    final magnitudes = <double>[...gains, ...losses]..sort();
+    final typical = magnitudes.isEmpty
+        ? 0.0
+        : magnitudes[magnitudes.length ~/ 2];
+    final extreme =
+        mode != TrendMode.balance &&
+        gains.isNotEmpty &&
+        losses.isNotEmpty &&
+        magnitudes.length >= 3 &&
+        magnitudes.last > math.max(typical * 4, 1);
+    if (extreme) {
+      // When gains and a few huge expenses share one axis, the small daily
+      // changes become invisible. Use one symmetric, typical-magnitude scale
+      // for both directions and clip everything far above it.
+      final cap = math.max(typical * 2.5, 1.0);
+      limitMax = cap;
+      limitMin = -cap;
+      maxCapped = rawMax > cap + .5;
+      minCapped = -rawMin > cap + .5;
+    } else {
+      final gainCap = mode == TrendMode.balance ? null : _outlierCap(gains);
+      final lossCap = mode == TrendMode.balance ? null : _outlierCap(losses);
+      maxCapped = gainCap != null;
+      minCapped = lossCap != null;
+      limitMax = gainCap ?? rawMax;
+      limitMin = -(lossCap ?? -rawMin);
+    }
+    minimum = limitMin;
+    maximum = limitMax;
     if (minimum == maximum) maximum = minimum + 1;
     final margin = (maximum - minimum) * .12;
     if (minimum < 0) minimum -= margin;
     if (maximum > 0) maximum += margin;
-    firstDate = mode == TrendMode.change
+    firstDate = mode != TrendMode.balance
         ? points.first.previousDate!
         : points.first.date;
     lastDate = points.last.date;
   }
+
+  /// Caps a single side of the axis when one value dwarfs the rest, so the
+  /// regular days stay readable. Returns the cap in data units.
+  static double? _outlierCap(List<double> magnitudes) {
+    if (magnitudes.length < 2) return null;
+    final sorted = [...magnitudes]..sort();
+    final maxValue = sorted.last;
+    // With few samples (e.g. only two expenses) use the runner-up so a single
+    // huge bar still gets clipped and the regular days stay readable.
+    final reference = sorted.length >= 4
+        ? sorted[(sorted.length * .9).ceil() - 1]
+        : sorted[sorted.length - 2];
+    if (maxValue <= 3 * math.max(reference, 1)) return null;
+    return math.max(reference * 1.8, 1);
+  }
+
+  double clampValue(num value) => value.clamp(limitMin, limitMax).toDouble();
+
   final List<TrendPoint> points;
   final TrendMode mode;
   final Size size;
   late double minimum;
   late double maximum;
+  bool maxCapped = false;
+  bool minCapped = false;
+  double limitMax = 0;
+  double limitMin = 0;
+  double rawMax = 0;
+  double rawMin = 0;
   late final DateTime firstDate;
   late final DateTime lastDate;
   Rect get plot => Rect.fromLTRB(57, 12, size.width - 16, size.height - 28);
@@ -334,7 +651,7 @@ class ChartGeometry {
       plot.bottom - (value - minimum) / (maximum - minimum) * plot.height;
 
   int indexAtX(double position) {
-    if (mode == TrendMode.change) {
+    if (mode != TrendMode.balance) {
       // Bars occupy date intervals. The next bar begins at this bar's end date.
       final index = points.indexWhere((point) => position < x(point.date));
       return index == -1 ? points.length - 1 : index;
@@ -351,12 +668,64 @@ class ChartGeometry {
     return nearest;
   }
 
+  ({double left, double right}) _span(TrendPoint point) {
+    final start = x(point.previousDate!);
+    final end = x(point.date);
+    final inset = math.min(4.0, (end - start) / 4);
+    return (left: start + inset, right: end - inset);
+  }
+
+  Rect gainRect(TrendPoint point) {
+    final span = _span(point);
+    final width = math.max(2.0, span.right - span.left);
+    final zero = y(0);
+    final value = y(clampValue(point.value));
+    final top = math.min(zero, value);
+    // Negative gain would overlap the expense bar; keep it narrower and centered.
+    final inset = point.value < 0 ? width * .3 : 0.0;
+    return Rect.fromLTRB(
+      span.left + inset,
+      top,
+      math.max(span.left + inset + 2, span.right - inset),
+      math.max(top + 2, math.max(zero, value)),
+    );
+  }
+
+  Rect expenseRect(TrendPoint point) {
+    final span = _span(point);
+    final zero = y(0);
+    final value = y(clampValue(-point.expense.toDouble()));
+    final top = math.min(zero, value);
+    return Rect.fromLTRB(
+      span.left,
+      top,
+      math.max(span.left + 2, span.right),
+      math.max(top + 2, math.max(zero, value)),
+    );
+  }
+
   Rect barRect(TrendPoint point) {
+    if (mode == TrendMode.both) {
+      final span = _span(point);
+      final zero = y(0);
+      final gain = point.value > 0 ? y(clampValue(point.value)) : zero;
+      final expense = point.expense > 0
+          ? y(clampValue(-point.expense.toDouble()))
+          : zero;
+      final top = math.min(zero, math.min(gain, expense));
+      final bottom = math.max(zero, math.max(gain, expense));
+      return Rect.fromLTRB(
+        span.left,
+        top,
+        span.right,
+        math.max(top + 2, bottom),
+      );
+    }
     final start = x(point.previousDate!);
     final end = x(point.date);
     final inset = math.min(4.0, (end - start) / 4);
     final zero = y(0);
-    final value = y(point.value);
+    final value = y(clampValue(point.value));
     final top = math.min(zero, value);
     return Rect.fromLTRB(
       start + inset,
@@ -400,15 +769,8 @@ class ResourceChartPainter extends CustomPainter {
     );
   }
 
-  String compact(num value) {
-    if (value.abs() >= 1000000) {
-      return '${formatNumber(value / 1000000, decimals: 1)}M';
-    }
-    if (value.abs() >= 10000) {
-      return '${formatNumber(value / 1000, decimals: 1)}k';
-    }
-    return formatNumber(value, decimals: 0);
-  }
+  String compact(num value) =>
+      formatNumber(value, decimals: value.abs() >= 10000 ? 2 : 0);
 
   void dashed(Canvas canvas, Offset start, Offset end, Paint paint) {
     final vector = end - start;
@@ -421,6 +783,94 @@ class ResourceChartPainter extends CustomPainter {
         paint,
       );
     }
+  }
+
+  double cappedMarker(
+    Canvas canvas, {
+    required double centerX,
+    required double edgeY,
+    required num rawValue,
+    required Color color,
+    required bool up,
+    required bool showLabel,
+    required double lastLabelRight,
+  }) {
+    final g = geometry;
+    final path = Path();
+    if (up) {
+      path
+        ..moveTo(centerX, edgeY - 7)
+        ..lineTo(centerX - 4, edgeY - 1)
+        ..lineTo(centerX + 4, edgeY - 1)
+        ..close();
+    } else {
+      path
+        ..moveTo(centerX, edgeY + 7)
+        ..lineTo(centerX - 4, edgeY + 1)
+        ..lineTo(centerX + 4, edgeY + 1)
+        ..close();
+    }
+    canvas.drawPath(path, Paint()..color = color);
+    if (!showLabel) return lastLabelRight;
+    final painter = TextPainter(
+      text: TextSpan(
+        text: compact(rawValue),
+        style: const TextStyle(
+          fontFamily: 'Segoe UI',
+          fontSize: 9,
+          color: AppColors.muted,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final x = (centerX - painter.width / 2).clamp(
+      g.plot.left,
+      g.plot.right - painter.width,
+    );
+    // Skip labels that would collide with the previous one; the triangle and
+    // the selected detail card still carry the value.
+    if (lastLabelRight >= 0 && x < lastLabelRight + 4) {
+      return lastLabelRight;
+    }
+    final y = up
+        ? math.max(g.plot.top - 6, edgeY - 19)
+        : math.min(g.plot.bottom - 18, edgeY - 16);
+    painter.paint(canvas, Offset(x, y));
+    return x + painter.width;
+  }
+
+  RRect barShape(Rect rect, {required bool up}) => up
+      ? RRect.fromRectAndCorners(
+          rect,
+          topLeft: const Radius.circular(3),
+          topRight: const Radius.circular(3),
+        )
+      : RRect.fromRectAndCorners(
+          rect,
+          bottomLeft: const Radius.circular(3),
+          bottomRight: const Radius.circular(3),
+        );
+  void drawCappedBar(
+    Canvas canvas,
+    Rect rect,
+    Color color, {
+    required bool up,
+    required bool selected,
+  }) {
+    final alpha = selected ? .95 : .55;
+    final base = color.withValues(alpha: alpha);
+    final dark = Color.lerp(color, Colors.black, .6)!.withValues(alpha: alpha);
+    // One single gradient pass over the whole bar: the body stays the normal
+    // colour, then the head fades smoothly toward a darker end. Drawing body
+    // and head separately caused a visible hard edge.
+    final headFraction = math.min(.65, 90.0 / math.max(rect.height, 1));
+    final shader = LinearGradient(
+      begin: up ? Alignment.bottomCenter : Alignment.topCenter,
+      end: up ? Alignment.topCenter : Alignment.bottomCenter,
+      colors: [base, base, dark],
+      stops: [0, 1 - headFraction, 1],
+    ).createShader(rect);
+    canvas.drawRRect(barShape(rect, up: up), Paint()..shader = shader);
   }
 
   @override
@@ -440,8 +890,9 @@ class ResourceChartPainter extends CustomPainter {
       Offset(g.plot.right, g.y(0)),
       grid,
     );
+
     final selected = g.points[selectedIndex];
-    final guideX = g.mode == TrendMode.change
+    final guideX = g.mode != TrendMode.balance
         ? g.barRect(selected).center.dx
         : g.x(selected.date);
     dashed(
@@ -451,16 +902,97 @@ class ResourceChartPainter extends CustomPainter {
       Paint()..color = AppColors.muted.withValues(alpha: .35),
     );
 
-    if (g.mode == TrendMode.change) {
+    var lastLabelRight = -1.0;
+    final narrowChart = size.width < 520;
+
+    if (g.mode == TrendMode.both) {
       for (var i = 0; i < g.points.length; i++) {
+        final isSelected = i == selectedIndex;
+        // lastLabelRight tracks collision across gain/expense markers.
         final point = g.points[i];
-        canvas.drawRRect(
-          RRect.fromRectAndRadius(g.barRect(point), const Radius.circular(4)),
-          Paint()
-            ..color = (point.value < 0 ? AppColors.orange : accent).withValues(
-              alpha: i == selectedIndex ? .95 : .5,
-            ),
-        );
+        final gainColor = point.value < 0 ? AppColors.orange : accent;
+        final gainCapped =
+            (g.maxCapped && point.value > g.limitMax) ||
+            (g.minCapped && point.value < g.limitMin);
+        final expenseCapped =
+            point.expense > 0 && g.minCapped && point.expense > -g.limitMin;
+        if (point.expense > 0) {
+          final rect = g.expenseRect(point);
+          if (expenseCapped) {
+            drawCappedBar(
+              canvas,
+              rect,
+              AppColors.orange,
+              up: false,
+              selected: isSelected,
+            );
+          } else {
+            canvas.drawRRect(
+              barShape(rect, up: false),
+              Paint()
+                ..color = AppColors.orange.withValues(
+                  alpha: isSelected ? .95 : .55,
+                ),
+            );
+          }
+        }
+        if (point.value != 0) {
+          final rect = g.gainRect(point);
+          if (gainCapped) {
+            drawCappedBar(
+              canvas,
+              rect,
+              gainColor,
+              up: point.value >= 0,
+              selected: isSelected,
+            );
+          } else {
+            canvas.drawRRect(
+              barShape(rect, up: point.value >= 0),
+              Paint()
+                ..color = gainColor.withValues(alpha: isSelected ? .95 : .55),
+            );
+          }
+        }
+        if (!narrowChart) {
+          final gainRect = g.gainRect(point);
+          if (g.maxCapped && point.value > g.limitMax) {
+            lastLabelRight = cappedMarker(
+              canvas,
+              centerX: gainRect.center.dx,
+              edgeY: gainRect.top,
+              rawValue: point.value,
+              color: gainColor,
+              up: true,
+              showLabel: true,
+              lastLabelRight: lastLabelRight,
+            );
+          } else if (g.minCapped && point.value < g.limitMin) {
+            lastLabelRight = cappedMarker(
+              canvas,
+              centerX: gainRect.center.dx,
+              edgeY: gainRect.bottom,
+              rawValue: point.value,
+              color: gainColor,
+              up: false,
+              showLabel: true,
+              lastLabelRight: lastLabelRight,
+            );
+          }
+          if (expenseCapped) {
+            final expenseRect = g.expenseRect(point);
+            lastLabelRight = cappedMarker(
+              canvas,
+              centerX: expenseRect.center.dx,
+              edgeY: expenseRect.bottom,
+              rawValue: -point.expense.toDouble(),
+              color: AppColors.orange,
+              up: false,
+              showLabel: true,
+              lastLabelRight: lastLabelRight,
+            );
+          }
+        }
       }
     } else {
       if (g.points.length > 1) {

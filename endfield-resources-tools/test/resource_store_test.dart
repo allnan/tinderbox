@@ -104,7 +104,7 @@ void main() {
       await store.load();
       await store.save(savedLedger(5000));
       await store.save(savedLedger(6000));
-      const futureData = '{"schemaVersion":3,"records":[]}';
+      const futureData = '{"schemaVersion":5,"records":[]}';
       await store.file.writeAsString(futureData);
       final olderApp = PortableResourceStore(directory);
       await expectLater(olderApp.load(), throwsUnsupportedError);
@@ -165,7 +165,7 @@ void main() {
         await File('${store.location}.pre-v2.bak').readAsString(),
         original,
       );
-      expect(jsonDecode(await store.file.readAsString())['schemaVersion'], 2);
+      expect(jsonDecode(await store.file.readAsString())['schemaVersion'], 4);
       final reopened = await PortableResourceStore(directory).load();
       expect(reopened.records.length, 2);
       expect(reopened.dailyRecords.length, 2);
@@ -174,6 +174,98 @@ void main() {
         await File('${store.location}.pre-v2.bak').readAsString(),
         original,
       );
+    },
+  );
+
+  test('schema v2 upgrades on save and keeps the pre-v3 original', () async {
+    final original = jsonEncode({
+      'schemaVersion': 2,
+      'records': [
+        {
+          'id': 'record-1',
+          'date': '2026-10-30',
+          'recordedAt': '2026-10-30T16:00:00.000',
+          'savedAt': '2026-10-30T16:00:00.000',
+          'inventory': const ResourceInventory(oroberyl: 120000).toJson(),
+          'originiumUse': 'character',
+          'note': '',
+          'includedInTrend': true,
+        },
+      ],
+    });
+    final store = PortableResourceStore(directory);
+    await store.file.writeAsString(original);
+    final loaded = await store.load();
+    expect(loaded.expenses, isEmpty);
+    expect(await File('${store.location}.pre-v3.bak').exists(), isFalse);
+    final expense = ResourceExpense(
+      id: 'expense-1',
+      date: DateTime(2026, 10, 30),
+      recordedAt: DateTime(2026, 10, 30, 17),
+      inventory: const ResourceInventory(oroberyl: 400),
+      title: '抽小刻',
+      description: '十连',
+    );
+    await store.save(loaded.saveExpense(expense));
+    expect(await File('${store.location}.pre-v3.bak').readAsString(), original);
+    expect(jsonDecode(await store.file.readAsString())['schemaVersion'], 4);
+    final reopened = await PortableResourceStore(directory).load();
+    expect(reopened.expenses.single.inventory.oroberyl, 400);
+    expect(reopened.expenses.single.title, '抽小刻');
+    expect(reopened.expenses.single.description, '十连');
+    // Saving again must not overwrite the preserved original.
+    await store.save(
+      reopened.saveExpense(expense.asDeleted(DateTime(2026, 10, 31))),
+    );
+    expect(await File('${store.location}.pre-v3.bak').readAsString(), original);
+  });
+
+  test(
+    'schema v3 expense notes upgrade and keep the pre-v4 original',
+    () async {
+      final original = jsonEncode({
+        'schemaVersion': 3,
+        'records': <dynamic>[],
+        'expenses': [
+          {
+            'id': 'expense-1',
+            'date': '2026-10-29',
+            'recordedAt': '2026-10-29T20:00:00.000',
+            'savedAt': '2026-10-29T20:00:00.000',
+            'spent': const ResourceInventory(oroberyl: 400).toJson(),
+            'note': '旧版备注',
+            'deleted': false,
+          },
+        ],
+      });
+      final store = PortableResourceStore(directory);
+      await store.file.writeAsString(original);
+      final loaded = await store.load();
+      expect(loaded.expenses.single.title, isEmpty);
+      expect(loaded.expenses.single.description, '旧版备注');
+      expect(await File('${store.location}.pre-v4.bak').exists(), isFalse);
+      final upgraded = loaded.saveExpense(
+        ResourceExpense(
+          id: 'expense-2',
+          date: DateTime(2026, 10, 30),
+          recordedAt: DateTime(2026, 10, 30, 17),
+          inventory: const ResourceInventory(oroberyl: 100),
+          title: '抽小刻',
+          description: '单抽',
+        ),
+      );
+      await store.save(upgraded);
+      expect(
+        await File('${store.location}.pre-v4.bak').readAsString(),
+        original,
+      );
+      expect(jsonDecode(await store.file.readAsString())['schemaVersion'], 4);
+      final reopened = await PortableResourceStore(directory).load();
+      expect(reopened.expenses.map((expense) => expense.title), ['', '抽小刻']);
+      expect(reopened.expenses.map((expense) => expense.description), [
+        '旧版备注',
+        '单抽',
+      ]);
     },
   );
 }

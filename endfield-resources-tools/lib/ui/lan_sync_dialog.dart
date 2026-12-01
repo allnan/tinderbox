@@ -153,7 +153,7 @@ class _LanSyncDialogState extends State<LanSyncDialog> {
             ],
             const SizedBox(height: 12),
             const Text(
-              '同步最新记录和各游戏日的图表汇总。',
+              '同步最新记录、各游戏日的图表汇总和支出记录。',
               style: TextStyle(fontSize: 11, color: AppColors.muted),
             ),
             ?widget.hostStatus,

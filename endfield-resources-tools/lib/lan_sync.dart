@@ -14,6 +14,7 @@ const _maxBodyBytes = 2 * 1024 * 1024;
 typedef LanSyncSnapshot = ({
   ResourceRecord? latest,
   List<ResourceRecord>? daily,
+  List<ResourceExpense>? expenses,
 });
 
 typedef LanSyncApplied = ({LanSyncSnapshot snapshot, LanSyncChanges changes});
@@ -27,6 +28,7 @@ class LanSyncChanges {
   const LanSyncChanges({
     required this.latestChanged,
     required this.chartDaysChanged,
+    this.expensesChanged = 0,
   });
 
   factory LanSyncChanges.between(ResourceLedger before, ResourceLedger after) {
@@ -46,9 +48,20 @@ class LanSyncChanges {
     }.where((day) => beforeDays[day] != afterDays[day]);
     String latestJson(ResourceRecord? record) =>
         jsonEncode(record == null ? null : _encodeRecord(record));
+    Map<String, String> expenseJson(ResourceLedger ledger) => {
+      for (final expense in ledger.expenses)
+        expense.id: jsonEncode(_encodeExpense(expense)),
+    };
+    final beforeExpenses = expenseJson(before);
+    final afterExpenses = expenseJson(after);
+    final changedExpenses = {
+      ...beforeExpenses.keys,
+      ...afterExpenses.keys,
+    }.where((id) => beforeExpenses[id] != afterExpenses[id]);
     return LanSyncChanges(
       latestChanged: latestJson(before.latest) != latestJson(after.latest),
       chartDaysChanged: changedDays.length,
+      expensesChanged: changedExpenses.length,
     );
   }
 
@@ -56,22 +69,29 @@ class LanSyncChanges {
     if (json is! Map<String, dynamic> ||
         json['latestChanged'] is! bool ||
         json['chartDaysChanged'] is! int ||
-        (json['chartDaysChanged'] as int) < 0) {
+        (json['chartDaysChanged'] as int) < 0 ||
+        (json['expensesChanged'] != null &&
+            (json['expensesChanged'] is! int ||
+                (json['expensesChanged'] as int) < 0))) {
       throw const FormatException('同步结果格式无效。');
     }
     return LanSyncChanges(
       latestChanged: json['latestChanged'] as bool,
       chartDaysChanged: json['chartDaysChanged'] as int,
+      expensesChanged: (json['expensesChanged'] as int?) ?? 0,
     );
   }
 
   final bool latestChanged;
   final int chartDaysChanged;
-  bool get isEmpty => !latestChanged && chartDaysChanged == 0;
+  final int expensesChanged;
+  bool get isEmpty =>
+      !latestChanged && chartDaysChanged == 0 && expensesChanged == 0;
 
   Map<String, dynamic> toJson() => {
     'latestChanged': latestChanged,
     'chartDaysChanged': chartDaysChanged,
+    'expensesChanged': expensesChanged,
   };
 }
 
@@ -108,7 +128,17 @@ String lanSyncSummary({
       : peerChanges == null
       ? '本机无变化'
       : '本次无变化';
-  return '同步完成\n最新记录：$latest\n图表：$chartMessage';
+  final expenses = <String>[
+    if (received.expensesChanged > 0) '本机更新了 ${received.expensesChanged} 条',
+    if (peerChanges != null && peerChanges.expensesChanged > 0)
+      '$peerLabel更新了 ${peerChanges.expensesChanged} 条',
+  ];
+  return [
+    '同步完成',
+    '最新记录：$latest',
+    '图表：$chartMessage',
+    if (expenses.isNotEmpty) '支出：${expenses.join('；')}',
+  ].join('\n');
 }
 
 enum LanSyncDevice { computer, phone }
@@ -152,6 +182,12 @@ Map<String, dynamic> _encodeRecord(ResourceRecord record) => {
   'savedAt': record.savedAt.toUtc().toIso8601String(),
 };
 
+Map<String, dynamic> _encodeExpense(ResourceExpense expense) => {
+  ...expense.toJson(),
+  'recordedAt': expense.recordedAt.toUtc().toIso8601String(),
+  'savedAt': expense.savedAt.toUtc().toIso8601String(),
+};
+
 String _encode(LanSyncSnapshot snapshot, {LanSyncChanges? receipt}) =>
     jsonEncode({
       'version': 1,
@@ -162,6 +198,8 @@ String _encode(LanSyncSnapshot snapshot, {LanSyncChanges? receipt}) =>
         'trend': [
           for (final record in daily) {..._encodeRecord(record), 'note': ''},
         ],
+      if (snapshot.expenses case final expenses?)
+        'expenses': [for (final expense in expenses) _encodeExpense(expense)],
       if (receipt != null) 'receipt': receipt.toJson(),
     });
 
@@ -192,6 +230,9 @@ Future<LanSyncReply> _decode(Stream<List<int>> stream) async {
       latest: record == null ? null : ResourceRecord.fromJson(record),
       daily: data.containsKey('trend')
           ? decodeTrendSummaries(data['trend'])
+          : null,
+      expenses: data.containsKey('expenses')
+          ? decodeExpenses(data['expenses'])
           : null,
     ),
     peerChanges: data.containsKey('receipt')

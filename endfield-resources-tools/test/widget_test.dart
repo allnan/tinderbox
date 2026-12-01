@@ -44,10 +44,49 @@ Future<void> save(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+Future<void> openExpenses(WidgetTester tester) async {
+  final rail = find.byKey(const ValueKey('nav-expenses'));
+  if (rail.evaluate().isNotEmpty) {
+    await tester.tap(rail);
+  } else {
+    final open = find.byKey(const ValueKey('open-expenses'));
+    await tester.ensureVisible(open);
+    await tester.tap(open);
+  }
+  await tester.pumpAndSettle();
+}
+
+Future<void> openOverview(WidgetTester tester) async {
+  final rail = find.byKey(const ValueKey('nav-overview'));
+  if (rail.evaluate().isNotEmpty) {
+    await tester.tap(rail);
+  } else {
+    final back = find.byKey(const ValueKey('back-overview'));
+    await tester.ensureVisible(back);
+    await tester.tap(back);
+  }
+  await tester.pumpAndSettle();
+}
+
 ResourceRecord record(int day, int amount, {int hour = 20}) => ResourceRecord(
   date: DateTime(2026, 10, day),
   savedAt: DateTime(2026, 10, day, hour),
   inventory: ResourceInventory(oroberyl: amount),
+);
+
+ResourceExpense expense(
+  int day,
+  int amount, {
+  String? id,
+  String title = '',
+  String description = '',
+}) => ResourceExpense(
+  id: id,
+  date: DateTime(2026, 10, day),
+  recordedAt: DateTime(2026, 10, day, 20),
+  inventory: ResourceInventory(oroberyl: amount),
+  title: title,
+  description: description,
 );
 
 class FailingStore extends MemoryResourceStore {
@@ -94,13 +133,10 @@ void main() {
       record(30, 7450),
     ]);
     await launch(tester, MemoryResourceStore(ledger));
-    expect(find.text('+230 玉/天'), findsOneWidget);
     final sevenDays = find.text('7 天');
     await tester.ensureVisible(sevenDays);
     await tester.tap(sevenDays);
     await tester.pumpAndSettle();
-    expect(find.text('+490 玉/天'), findsOneWidget);
-    expect(find.text('10/25 → 10/30 · 5 天'), findsOneWidget);
     final chart = find.byKey(const ValueKey('resource-trend-chart'));
     await tester.ensureVisible(chart);
     await tester.pumpAndSettle();
@@ -118,7 +154,6 @@ void main() {
     await mouse.moveTo(origin + firstBar.center);
     await tester.pump();
     expect(find.text('+800 玉'), findsOneWidget);
-    expect(find.text('+490 玉/天'), findsOneWidget);
 
     await mouse.moveTo(
       origin + Offset(lastBar.left + lastBar.width / 4, lastBar.center.dy),
@@ -126,16 +161,83 @@ void main() {
     await tester.pump();
     expect(find.text('+950 玉'), findsOneWidget);
     expect(find.text('10/27 → 10/30 · 3 天'), findsOneWidget);
-    expect(find.text('+490 玉/天'), findsOneWidget);
 
     await tester.tapAt(
       origin + Offset(firstBar.left + firstBar.width / 4, firstBar.center.dy),
     );
     await tester.pump();
     expect(find.text('+800 玉'), findsOneWidget);
-    expect(find.text('+490 玉/天'), findsOneWidget);
   });
 
+  testWidgets('extreme intervals are clipped so regular days stay visible', (
+    tester,
+  ) async {
+    final ledger = ResourceLedger([
+      for (var day = 10; day < 30; day++) record(day, 5000 + (day - 10) * 100),
+      record(30, 95000),
+    ]);
+    await launch(tester, MemoryResourceStore(ledger));
+    final chart = find.byKey(const ValueKey('resource-trend-chart'));
+    await tester.ensureVisible(chart);
+    await tester.pumpAndSettle();
+    final geometry =
+        (tester.widget<CustomPaint>(chart).painter as ResourceChartPainter)
+            .geometry;
+    expect(geometry.maxCapped, isTrue);
+    expect(geometry.limitMax, lessThan(geometry.rawMax));
+    // The clipped interval still reports its exact gain in the hover bubble.
+    final origin = tester.getTopLeft(chart);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(origin + geometry.gainRect(geometry.points.last).center);
+    await tester.pump();
+    final bubbleValue = find.text('+8.81万 玉');
+    expect(bubbleValue, findsOneWidget);
+    expect(
+      tester.getRect(bubbleValue).bottom,
+      lessThanOrEqualTo(tester.getRect(chart).top),
+    );
+    expect(find.text('获取 / 支出'), findsOneWidget);
+  });
+
+  testWidgets('two huge expenses still trigger axis clipping', (tester) async {
+    final values = <int, int>{};
+    var value = 150000;
+    for (var day = 1; day <= 29; day++) {
+      value += 100;
+      if (day == 22) value -= 8000;
+      if (day == 28) value -= 53000;
+      values[day] = value;
+    }
+    final ledger = ResourceLedger(
+      [for (final entry in values.entries) record(entry.key, entry.value)],
+      [
+        ResourceExpense(
+          date: DateTime(2026, 10, 22),
+          recordedAt: DateTime(2026, 10, 22, 21),
+          inventory: const ResourceInventory(oroberyl: 9000),
+          title: '小王',
+        ),
+        ResourceExpense(
+          date: DateTime(2026, 10, 28),
+          recordedAt: DateTime(2026, 10, 28, 21),
+          inventory: const ResourceInventory(oroberyl: 54000),
+          title: '小刻',
+        ),
+      ],
+    );
+    await launch(tester, MemoryResourceStore(ledger));
+    final chart = find.byKey(const ValueKey('resource-trend-chart'));
+    await tester.ensureVisible(chart);
+    await tester.pumpAndSettle();
+    final geometry =
+        (tester.widget<CustomPaint>(chart).painter as ResourceChartPainter)
+            .geometry;
+    expect(geometry.mode, TrendMode.both);
+    expect(geometry.minCapped, isTrue);
+    expect(geometry.limitMin, greaterThan(-20000));
+  });
   testWidgets('decimal preview updates but persists only on save', (
     tester,
   ) async {
@@ -242,7 +344,7 @@ void main() {
       buildTrend(
         store.ledger,
         ResourceKind.oroberyl,
-        TrendMode.change,
+        TrendMode.both,
       ).single.value,
       -3900,
     );
@@ -322,7 +424,7 @@ void main() {
 
     final chart = find.byKey(const ValueKey('resource-trend-chart'));
     await tester.ensureVisible(chart);
-    expect(find.text('+3,000 玉'), findsOneWidget);
+    expect(find.text('+3000'), findsWidgets);
     expect(find.text('最近记录'), findsNothing);
     expect(find.byIcon(Icons.history_rounded), findsNothing);
     final storage = find.byTooltip('数据位置');
@@ -378,7 +480,6 @@ void main() {
     final saveButton = find.byKey(const ValueKey('save-record'));
     final note = find.byKey(const ValueKey('record-note'));
     final date = find.byKey(const ValueKey('record-date'));
-    final hint = tester.getRect(find.byKey(const ValueKey('record-hint')));
     final noteRect = tester.getRect(note);
     final noteContainer = InputDecorator.containerOf(
       tester.element(
@@ -399,9 +500,6 @@ void main() {
     expect(buttonSurface.bottom, closeTo(noteSurface.bottom, .01));
     expect(buttonSurface.width, lessThan(85));
     expect(tester.getSize(saveButton).height, greaterThanOrEqualTo(48));
-    expect(hint.top, greaterThan(noteRect.bottom));
-    expect(hint.left, closeTo(noteRect.left + 12, .01));
-    expect(hint.right, lessThan(noteRect.right));
     expect(
       tester.getCenter(saveButton).dy,
       closeTo(tester.getCenter(note).dy, .01),
@@ -456,4 +554,319 @@ void main() {
       },
     );
   }
+
+  testWidgets('expense dialog records consumption and gain adds it back', (
+    tester,
+  ) async {
+    final store = MemoryResourceStore(
+      ResourceLedger([record(28, 5000), record(30, 6500)]),
+    );
+    await launch(tester, store);
+    expect(find.byKey(const ValueKey('add-expense')), findsNothing);
+    await openExpenses(tester);
+    final add = find.byKey(const ValueKey('add-expense'));
+    await tester.ensureVisible(add);
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('expense-dialog')), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(find.byKey(const ValueKey('save-expense')))
+          .onPressed,
+      isNull,
+    );
+
+    await tester.enterText(find.byKey(const ValueKey('expense-title')), '抽小刻');
+    await enterExpense(tester, ResourceKind.oroberyl, '400');
+    await tester.enterText(
+      find.byKey(const ValueKey('expense-description')),
+      '限定池十连',
+    );
+    await tester.tap(find.byKey(const ValueKey('save-expense')));
+    await tester.pumpAndSettle();
+
+    expect(store.ledger.expenses.single.inventory.oroberyl, 400);
+    expect(store.ledger.expenses.single.title, '抽小刻');
+    expect(store.ledger.expenses.single.description, '限定池十连');
+    expect(dateKey(store.ledger.expenses.single.date), '2026-10-30');
+    expect(find.text('400 玉'), findsWidgets);
+    expect(find.text('抽小刻'), findsWidgets);
+    expect(find.text('限定池十连'), findsOneWidget);
+
+    await openOverview(tester);
+    // The default "获取 / 支出" view shows both sides and the derived expense.
+    expect(find.text('获取 / 支出'), findsOneWidget);
+    expect(find.text('+1900'), findsOneWidget);
+    expect(find.text('400'), findsOneWidget);
+    expect(find.text('+1500'), findsOneWidget);
+    final chart = find.byKey(const ValueKey('resource-trend-chart'));
+    await tester.ensureVisible(chart);
+    await tester.pumpAndSettle();
+    final geometry =
+        (tester.widget<CustomPaint>(chart).painter as ResourceChartPainter)
+            .geometry;
+    final origin = tester.getTopLeft(chart);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(origin + geometry.gainRect(geometry.points.last).center);
+    await tester.pump();
+    expect(find.text('+1900 玉'), findsWidgets);
+    expect(find.text('400 玉'), findsWidgets);
+    expect(find.textContaining('抽小刻'), findsWidgets);
+    expect(find.textContaining('不足 1 抽'), findsWidgets);
+
+    final balanceMode = find.byKey(const ValueKey('mode-balance'));
+    await tester.ensureVisible(balanceMode);
+    await tester.tap(balanceMode);
+    await tester.pumpAndSettle();
+    final balanceChart = find.byKey(const ValueKey('resource-trend-chart'));
+    await tester.ensureVisible(balanceChart);
+    await tester.pumpAndSettle();
+    final balanceGeometry =
+        (tester.widget<CustomPaint>(balanceChart).painter
+                as ResourceChartPainter)
+            .geometry;
+    final balanceOrigin = tester.getTopLeft(balanceChart);
+    await mouse.moveTo(
+      balanceOrigin +
+          Offset(
+            balanceGeometry.x(balanceGeometry.points.last.date),
+            balanceGeometry.y(balanceGeometry.points.last.value),
+          ),
+    );
+    await tester.pump();
+    expect(find.text('6500 玉'), findsWidgets);
+
+    await tester.tap(find.byKey(const ValueKey('mode-both')));
+    await tester.pumpAndSettle();
+    expect(find.text('+1900'), findsOneWidget);
+    expect(find.text('400'), findsOneWidget);
+  });
+
+  testWidgets('expense can be backfilled to a past game day', (tester) async {
+    final store = MemoryResourceStore(
+      ResourceLedger([record(20, 4000), record(30, 6500)]),
+    );
+    await launch(tester, store);
+    await openExpenses(tester);
+    final add = find.byKey(const ValueKey('add-expense'));
+    await tester.ensureVisible(add);
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('expense-date')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('22').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('expense-title')), '抽小刻');
+    await enterExpense(tester, ResourceKind.oroberyl, '800');
+    await tester.tap(find.byKey(const ValueKey('save-expense')));
+    await tester.pumpAndSettle();
+
+    final saved = store.ledger.expenses.single;
+    expect(dateKey(saved.date), '2026-10-22');
+    expect(saved.isBackfill, isTrue);
+    expect(find.text('补记'), findsOneWidget);
+    await openOverview(tester);
+    expect(find.text('800'), findsWidgets);
+  });
+
+  testWidgets('expense can be edited and soft-deleted from its page', (
+    tester,
+  ) async {
+    final spent = expense(
+      29,
+      400,
+      id: 'expense-a',
+      title: '抽小刻',
+      description: '十连',
+    );
+    final store = MemoryResourceStore(
+      ResourceLedger([record(30, 6500)], [spent]),
+    );
+    await launch(tester, store);
+    await openExpenses(tester);
+
+    final edit = find.byKey(const ValueKey('edit-expense-expense-a'));
+    await tester.ensureVisible(edit);
+    await tester.tap(edit);
+    await tester.pumpAndSettle();
+    expect(find.text('编辑资源支出'), findsOneWidget);
+    expect(
+      tester
+          .widget<TextField>(
+            find.byKey(const ValueKey('expense-amount-oroberyl')),
+          )
+          .controller!
+          .text,
+      '400',
+    );
+    await enterExpense(tester, ResourceKind.oroberyl, '450');
+    await tester.tap(find.byKey(const ValueKey('save-expense')));
+    await tester.pumpAndSettle();
+    expect(store.ledger.activeExpenses.single.inventory.oroberyl, 450);
+    expect(store.ledger.expenses.single.id, 'expense-a');
+    expect(store.ledger.expenses.single.title, '抽小刻');
+    expect(store.ledger.expenses.single.description, '十连');
+
+    final remove = find.byKey(const ValueKey('delete-expense-expense-a'));
+    await tester.ensureVisible(remove);
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('confirm-delete-expense')));
+    await tester.pumpAndSettle();
+    expect(store.ledger.activeExpenses, isEmpty);
+    expect(store.ledger.expenses.single.deleted, isTrue);
+    expect(find.text('还没有支出记录。抽卡或兑换后点「记录支出」，之后也能补记到过去的游戏日。'), findsOneWidget);
+  });
+
+  testWidgets('expenses live on a separate page', (tester) async {
+    final store = MemoryResourceStore(
+      ResourceLedger([record(30, 6500)], [expense(29, 400, id: 'expense-a')]),
+    );
+    await launch(tester, store);
+    expect(find.byKey(const ValueKey('add-expense')), findsNothing);
+    expect(find.byKey(const ValueKey('save-record')), findsOneWidget);
+
+    await openExpenses(tester);
+    expect(find.byKey(const ValueKey('add-expense')), findsOneWidget);
+    expect(find.byKey(const ValueKey('save-record')), findsNothing);
+    expect(find.text('资源支出'), findsWidgets);
+
+    await openOverview(tester);
+    expect(find.byKey(const ValueKey('save-record')), findsOneWidget);
+    expect(find.byKey(const ValueKey('add-expense')), findsNothing);
+  });
+
+  testWidgets('expense page summarizes, filters and inspects days', (
+    tester,
+  ) async {
+    final store = MemoryResourceStore(
+      ResourceLedger(
+        [record(30, 6500)],
+        [
+          ResourceExpense(
+            id: 'older',
+            date: DateTime(2026, 10, 20),
+            recordedAt: DateTime(2026, 10, 20, 20),
+            inventory: const ResourceInventory(oroberyl: 400),
+          ),
+          ResourceExpense(
+            id: 'recent',
+            date: DateTime(2026, 10, 29),
+            recordedAt: DateTime(2026, 10, 29, 20),
+            inventory: const ResourceInventory(
+              oroberyl: 600,
+              arsenalQuota: 1980,
+            ),
+            title: '抽小刻',
+            description: '十连',
+          ),
+        ],
+      ),
+    );
+    await launch(tester, store);
+    await openExpenses(tester);
+
+    String total(ResourceKind kind) => tester
+        .widget<Text>(find.byKey(ValueKey('expense-total-${kind.name}')))
+        .data!;
+    expect(total(ResourceKind.oroberyl), '1000');
+    expect(total(ResourceKind.quota), '1980');
+
+    await tester.tap(find.text('7 天'));
+    await tester.pumpAndSettle();
+    expect(total(ResourceKind.oroberyl), '600');
+    expect(find.text('统计范围 · 共 1 笔'), findsOneWidget);
+
+    await tester.tap(find.text('全部'));
+    await tester.pumpAndSettle();
+    expect(total(ResourceKind.oroberyl), '1000');
+
+    final olderDay = find.byKey(const ValueKey('calendar-day-2026-10-20'));
+    await tester.ensureVisible(olderDay);
+    await tester.tap(olderDay);
+    await tester.pumpAndSettle();
+    final detail = find.byKey(const ValueKey('expense-day-detail'));
+    expect(
+      find.descendant(of: detail, matching: find.text('2026.10.20')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: detail, matching: find.text('400 玉')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('expense-kind-quota')));
+    await tester.pumpAndSettle();
+    final emptyDay = find.byKey(const ValueKey('calendar-day-2026-10-21'));
+    await tester.ensureVisible(emptyDay);
+    await tester.tap(emptyDay);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: detail, matching: find.text('该日没有支出记录')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('phone expense page and dialog stay usable', (tester) async {
+    final spent = expense(
+      29,
+      400,
+      id: 'expense-a',
+      title: '抽小刻',
+      description: '十连',
+    );
+    final store = MemoryResourceStore(
+      ResourceLedger([record(28, 5000), record(30, 6500)], [spent]),
+    );
+    await launch(tester, store, size: const Size(384, 844));
+    expect(tester.takeException(), isNull);
+    expect(
+      find.byKey(const ValueKey('open-expenses')).hitTestable(),
+      findsOneWidget,
+    );
+    await openExpenses(tester);
+    expect(find.byKey(const ValueKey('add-expense')), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('save-record')), findsOneWidget);
+    expect(find.byKey(const ValueKey('add-expense')), findsNothing);
+    await openExpenses(tester);
+    final add = find.byKey(const ValueKey('add-expense'));
+    await tester.ensureVisible(add);
+    await tester.pumpAndSettle();
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('expense-dialog')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.enterText(find.byKey(const ValueKey('expense-title')), '抽小刻');
+    await enterExpense(tester, ResourceKind.oroberyl, '600');
+    final saveExpense = find.byKey(const ValueKey('save-expense'));
+    await tester.ensureVisible(saveExpense);
+    await tester.pumpAndSettle();
+    await tester.tap(saveExpense);
+    await tester.pumpAndSettle();
+    expect(store.ledger.activeExpenses, hasLength(2));
+    expect(tester.takeException(), isNull);
+
+    await openOverview(tester);
+    expect(find.byKey(const ValueKey('save-record')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+}
+
+Future<void> enterExpense(
+  WidgetTester tester,
+  ResourceKind kind,
+  String value,
+) async {
+  await tester.enterText(
+    find.byKey(ValueKey('expense-amount-${kind.name}')),
+    value,
+  );
+  await tester.pump();
 }

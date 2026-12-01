@@ -61,3 +61,6 @@ key.properties
 /windows/runner/Debug/
 /windows/runner/Release/
 /windows/runner/x64/
+
+# Golden test failure artifacts
+/test/failures/

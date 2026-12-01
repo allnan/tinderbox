@@ -67,7 +67,7 @@ try {
         try { $ledger = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json } catch {
             throw "无法读取 $name。请先核对账本备份。"
         }
-        if ($versionMatch.Groups[1].Value -ne '2' -or $ledger.schemaVersion -notin 1,2 -or $ledger.records -isnot [array]) {
+        if ($versionMatch.Groups[1].Value -ne '4' -or $ledger.schemaVersion -notin 1,2,3,4 -or $ledger.records -isnot [array]) {
             throw "账本格式需要先验证迁移：$name。已保留原程序和数据。"
         }
     }

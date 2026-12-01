@@ -65,12 +65,15 @@ void main() {
   });
 
   test('formatting keeps trailing integer zeros', () {
-    expect(formatNumber(5000), '5,000');
-    expect(formatNumber(1000, decimals: 0), '1,000');
+    expect(formatNumber(5000), '5000');
+    expect(formatNumber(1000, decimals: 0), '1000');
     expect(formatNumber(0), '0');
     expect(formatNumber(.15), '0.15');
-    expect(formatNumber(-1000), '-1,000');
-    expect(formatFixedNumber(5000), '5,000.00');
+    expect(formatNumber(-1000), '-1000');
+    expect(formatNumber(10000), '1万');
+    expect(formatNumber(119565), '11.96万');
+    expect(formatNumber(-63000), '-6.3万');
+    expect(formatFixedNumber(5000), '5000.00');
     expect(formatFixedNumber(0), '0.00');
   });
 

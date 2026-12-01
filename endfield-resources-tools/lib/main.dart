@@ -10,11 +10,14 @@ import 'resource_calculator.dart';
 import 'resource_history.dart';
 import 'resource_store.dart';
 import 'ui/app_theme.dart';
+import 'ui/expense_page.dart';
 import 'ui/lan_sync_dialog.dart';
 import 'ui/resource_cards.dart';
 import 'ui/trend_panel.dart';
 
 const _platform = MethodChannel('com.endfield.tools/platform');
+
+enum _DashboardPage { overview, expenses }
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -82,7 +85,9 @@ class _ResourceDashboardState extends State<ResourceDashboard>
   final _note = TextEditingController();
   final _noteFocus = FocusNode();
   final _scroll = ScrollController();
+  final _expenseScroll = ScrollController();
   ResourceLedger _ledger = ResourceLedger();
+  _DashboardPage _page = _DashboardPage.overview;
   OriginiumUse _use = OriginiumUse.character;
   DateTime get _date => gameDay(widget.now());
   ResourceRecord? _draftBaseline;
@@ -237,7 +242,13 @@ class _ResourceDashboardState extends State<ResourceDashboard>
   }
 
   Future<void> _save() async {
-    if (!_loaded || _saving || _syncOpen || !_valid) return;
+    if (!_loaded ||
+        _saving ||
+        _syncOpen ||
+        !_valid ||
+        _page != _DashboardPage.overview) {
+      return;
+    }
     final now = widget.now();
     final record = ResourceRecord(
       id: _ledger.nextRecordId(now),
@@ -416,8 +427,11 @@ class _ResourceDashboardState extends State<ResourceDashboard>
     ),
   );
 
-  LanSyncSnapshot get _syncSnapshot =>
-      (latest: _ledger.latest, daily: _ledger.dailyRecords);
+  LanSyncSnapshot get _syncSnapshot => (
+    latest: _ledger.latest,
+    daily: _ledger.dailyRecords,
+    expenses: _ledger.expenses,
+  );
 
   Future<List<InternetAddress>> _windowsSubnetBroadcasts() async {
     final addresses = await _platform.invokeListMethod<String>(
@@ -466,9 +480,16 @@ class _ResourceDashboardState extends State<ResourceDashboard>
       throw StateError('请先保存或还原未保存的输入，再同步。');
     }
     final previous = _ledger.latest;
-    final next = _ledger.syncLatest(peer.latest).withSyncedTrend(peer.daily);
+    final next = _ledger
+        .syncLatest(peer.latest)
+        .withSyncedTrend(peer.daily)
+        .syncExpenses(peer.expenses);
     final result = (
-      snapshot: (latest: next.latest, daily: next.dailyRecords),
+      snapshot: (
+        latest: next.latest,
+        daily: next.dailyRecords,
+        expenses: next.expenses,
+      ),
       changes: LanSyncChanges.between(_ledger, next),
     );
     if (identical(next, _ledger)) return result;
@@ -481,6 +502,100 @@ class _ResourceDashboardState extends State<ResourceDashboard>
     }
     return result;
   }
+
+  Future<void> _showExpenseEditor({ResourceExpense? expense}) async {
+    if (!_loaded || _saving || _syncOpen) return;
+    final saved = await showDialog<ResourceExpense>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => ExpenseEditorDialog(
+        ledger: _ledger,
+        now: widget.now,
+        initial: expense,
+      ),
+    );
+    if (saved == null || !mounted) return;
+    if (!await _persist(_ledger.saveExpense(saved))) return;
+    _message(
+      '${expense == null ? '已记录支出' : '已更新支出'} · ${displayDate(saved.date)} 游戏日',
+    );
+  }
+
+  Future<void> _deleteExpense(ResourceExpense expense) async {
+    if (!_loaded || _saving || _syncOpen) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('删除支出记录'),
+        content: Text('删除 ${displayDate(expense.date)} 的这笔支出？删除后统计会重新计算。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const ValueKey('confirm-delete-expense'),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final next = _ledger.removeExpense(expense.id, widget.now());
+    if (identical(next, _ledger)) return;
+    if (!await _persist(next)) return;
+    _message('已删除支出记录 · ${displayDate(expense.date)} 游戏日');
+  }
+
+  void _openOverview() {
+    if (_page == _DashboardPage.overview) {
+      _scroll.animateTo(
+        0,
+        duration: const Duration(milliseconds: 250),
+        curve: Curves.easeOut,
+      );
+      return;
+    }
+    setState(() => _page = _DashboardPage.overview);
+  }
+
+  void _openExpenses() {
+    if (_page == _DashboardPage.expenses) return;
+    setState(() => _page = _DashboardPage.expenses);
+  }
+
+  Widget _expenseView({
+    required bool compact,
+    required bool hasRail,
+    required double horizontalPadding,
+  }) => Scrollbar(
+    controller: _expenseScroll,
+    child: SingleChildScrollView(
+      controller: _expenseScroll,
+      padding: EdgeInsets.fromLTRB(
+        horizontalPadding,
+        compact ? 8 : 28,
+        horizontalPadding,
+        24,
+      ),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1320),
+          child: ExpensePage(
+            ledger: _ledger,
+            today: gameDay(widget.now()),
+            enabled: _loaded && !_saving,
+            compact: compact,
+            onBack: hasRail ? null : _openOverview,
+            onAdd: () => _showExpenseEditor(),
+            onEdit: (expense) => _showExpenseEditor(expense: expense),
+            onDelete: _deleteExpense,
+          ),
+        ),
+      ),
+    ),
+  );
 
   void _showRules() => showDialog<void>(
     context: context,
@@ -500,6 +615,7 @@ class _ResourceDashboardState extends State<ResourceDashboard>
     _note.dispose();
     _noteFocus.dispose();
     _scroll.dispose();
+    _expenseScroll.dispose();
     super.dispose();
   }
 
@@ -510,137 +626,129 @@ class _ResourceDashboardState extends State<ResourceDashboard>
     },
     child: Focus(
       autofocus: true,
-      child: Scaffold(
-        body: SafeArea(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final desktop = constraints.maxWidth >= 1050;
-              final compact = constraints.maxWidth < 680;
-              final horizontalPadding = desktop
-                  ? 32.0
-                  : (compact ? 14.0 : 20.0);
-              return Row(
-                children: [
-                  if (desktop)
-                    _NavigationRail(
-                      onHome: () => _scroll.animateTo(
-                        0,
-                        duration: const Duration(milliseconds: 250),
-                        curve: Curves.easeOut,
+      child: PopScope(
+        canPop: _page == _DashboardPage.overview,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && _page == _DashboardPage.expenses) {
+            setState(() => _page = _DashboardPage.overview);
+          }
+        },
+        child: Scaffold(
+          body: SafeArea(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final desktop = constraints.maxWidth >= 1050;
+                final compact = constraints.maxWidth < 680;
+                final horizontalPadding = desktop
+                    ? 32.0
+                    : (compact ? 14.0 : 20.0);
+                return Row(
+                  children: [
+                    if (desktop)
+                      _NavigationRail(
+                        page: _page,
+                        onOverview: _openOverview,
+                        onExpenses: _openExpenses,
+                        onRules: _showRules,
+                        onStorage: _showStorage,
                       ),
-                      onRules: _showRules,
-                      onStorage: _showStorage,
-                    ),
-                  Expanded(
-                    child: Scrollbar(
-                      controller: _scroll,
-                      child: SingleChildScrollView(
-                        controller: _scroll,
-                        padding: EdgeInsets.fromLTRB(
-                          horizontalPadding,
-                          compact ? 8 : 28,
-                          horizontalPadding,
-                          24,
-                        ),
-                        child: Center(
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 1320),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                _header(desktop: desktop, compact: compact),
-                                if (_error != null) ...[
-                                  const SizedBox(height: 18),
-                                  SurfacePanel(
-                                    padding: const EdgeInsets.all(14),
-                                    borderColor: AppColors.error.withValues(
-                                      alpha: .4,
+                    Expanded(
+                      child: _page == _DashboardPage.expenses
+                          ? _expenseView(
+                              compact: compact,
+                              hasRail: desktop,
+                              horizontalPadding: horizontalPadding,
+                            )
+                          : Scrollbar(
+                              controller: _scroll,
+                              child: SingleChildScrollView(
+                                controller: _scroll,
+                                padding: EdgeInsets.fromLTRB(
+                                  horizontalPadding,
+                                  compact ? 8 : 28,
+                                  horizontalPadding,
+                                  24,
+                                ),
+                                child: Center(
+                                  child: ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 1320,
                                     ),
-                                    child: Row(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
                                       children: [
-                                        const Icon(
-                                          Icons.error_outline,
-                                          color: AppColors.error,
-                                          size: 20,
+                                        _header(
+                                          desktop: desktop,
+                                          compact: compact,
                                         ),
-                                        const SizedBox(width: 12),
-                                        Expanded(
-                                          child: Text(
-                                            _error!,
+                                        if (_error != null) ...[
+                                          const SizedBox(height: 18),
+                                          SurfacePanel(
+                                            padding: const EdgeInsets.all(14),
+                                            borderColor: AppColors.error
+                                                .withValues(alpha: .4),
+                                            child: Row(
+                                              children: [
+                                                const Icon(
+                                                  Icons.error_outline,
+                                                  color: AppColors.error,
+                                                  size: 20,
+                                                ),
+                                                const SizedBox(width: 12),
+                                                Expanded(
+                                                  child: Text(
+                                                    _error!,
+                                                    style: const TextStyle(
+                                                      color: AppColors.error,
+                                                      fontSize: 12,
+                                                    ),
+                                                  ),
+                                                ),
+                                                if (!_loaded)
+                                                  TextButton(
+                                                    onPressed: _load,
+                                                    child: const Text('重试'),
+                                                  ),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                        if (widget.store.recoveryNotice !=
+                                            null) ...[
+                                          const SizedBox(height: 14),
+                                          Text(
+                                            widget.store.recoveryNotice!,
                                             style: const TextStyle(
-                                              color: AppColors.error,
+                                              color: AppColors.orange,
                                               fontSize: 12,
                                             ),
                                           ),
+                                        ],
+                                        SizedBox(height: compact ? 8 : 24),
+                                        _budgetSection(compact: compact),
+                                        SizedBox(height: compact ? 14 : 25),
+                                        _inputHeading(compact: compact),
+                                        SizedBox(height: compact ? 6 : 14),
+                                        _inputCards(compact: compact),
+                                        SizedBox(height: compact ? 8 : 14),
+                                        _saveBar(compact: compact),
+                                        SizedBox(height: compact ? 14 : 24),
+                                        TrendPanel(
+                                          ledger: _ledger,
+                                          today: gameDay(widget.now()),
                                         ),
-                                        if (!_loaded)
-                                          TextButton(
-                                            onPressed: _load,
-                                            child: const Text('重试'),
-                                          ),
                                       ],
                                     ),
                                   ),
-                                ],
-                                if (widget.store.recoveryNotice != null) ...[
-                                  const SizedBox(height: 14),
-                                  Text(
-                                    widget.store.recoveryNotice!,
-                                    style: const TextStyle(
-                                      color: AppColors.orange,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ],
-                                SizedBox(height: compact ? 8 : 24),
-                                _budgetSection(compact: compact),
-                                SizedBox(height: compact ? 14 : 25),
-                                _inputHeading(compact: compact),
-                                SizedBox(height: compact ? 6 : 14),
-                                _inputCards(compact: compact),
-                                SizedBox(height: compact ? 8 : 14),
-                                _saveBar(compact: compact),
-                                SizedBox(height: compact ? 14 : 24),
-                                TrendPanel(
-                                  ledger: _ledger,
-                                  today: gameDay(widget.now()),
                                 ),
-                                const SizedBox(height: 22),
-                                Wrap(
-                                  alignment: WrapAlignment.spaceBetween,
-                                  spacing: 16,
-                                  runSpacing: 8,
-                                  children: [
-                                    Text(
-                                      'ENDFIELD  /  RESOURCE JOURNAL',
-                                      style: TextStyle(
-                                        fontFamily: 'Segoe UI',
-                                        fontSize: 10,
-                                        color: AppColors.muted.withValues(
-                                          alpha: .7,
-                                        ),
-                                        letterSpacing: 1.7,
-                                      ),
-                                    ),
-                                    const Text(
-                                      '本地记录 · 手动确认 · 非官方玩家工具',
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        color: AppColors.muted,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ],
+                              ),
                             ),
-                          ),
-                        ),
-                      ),
                     ),
-                  ),
-                ],
-              );
-            },
+                  ],
+                );
+              },
+            ),
           ),
         ),
       ),
@@ -675,11 +783,6 @@ class _ResourceDashboardState extends State<ResourceDashboard>
                     '终末地资源账本',
                     style: Theme.of(context).textTheme.headlineLarge,
                   ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    '明日方舟：终末地 · 让每一份积累清晰可见',
-                    style: TextStyle(fontSize: 12, color: AppColors.muted),
-                  ),
                 ],
               ),
       ),
@@ -696,6 +799,12 @@ class _ResourceDashboardState extends State<ResourceDashboard>
       else
         Wrap(
           children: [
+            IconButton(
+              key: const ValueKey('open-expenses'),
+              tooltip: '资源支出',
+              onPressed: _loaded && !_saving ? _openExpenses : null,
+              icon: Icon(Icons.receipt_long_rounded, size: compact ? 20 : 24),
+            ),
             IconButton(
               tooltip: '换算规则',
               onPressed: _showRules,
@@ -902,21 +1011,6 @@ class _ResourceDashboardState extends State<ResourceDashboard>
                     ),
                   ),
                 ),
-                const SizedBox(height: 6),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Text(
-                    compact
-                        ? '无备注更新当天 · 有备注单独保留 · 04:00 换日'
-                        : '无备注更新当天默认记录 · 有备注单独保留 · 每天 04:00 切换游戏日${Platform.isAndroid ? '' : ' · Ctrl + S 保存'}',
-                    key: const ValueKey('record-hint'),
-                    style: const TextStyle(
-                      fontSize: 10,
-                      height: 1.6,
-                      color: AppColors.muted,
-                    ),
-                  ),
-                ),
               ],
             ),
           ),
@@ -941,11 +1035,15 @@ class _ResourceDashboardState extends State<ResourceDashboard>
 
 class _NavigationRail extends StatelessWidget {
   const _NavigationRail({
-    required this.onHome,
+    required this.page,
+    required this.onOverview,
+    required this.onExpenses,
     required this.onRules,
     required this.onStorage,
   });
-  final VoidCallback onHome;
+  final _DashboardPage page;
+  final VoidCallback onOverview;
+  final VoidCallback onExpenses;
   final VoidCallback onRules;
   final VoidCallback onStorage;
 
@@ -953,12 +1051,14 @@ class _NavigationRail extends StatelessWidget {
     IconData icon,
     String label,
     VoidCallback action, {
+    Key? key,
     bool selected = false,
   }) => Padding(
     padding: const EdgeInsets.only(bottom: 14),
     child: Tooltip(
       message: label,
       child: InkWell(
+        key: key,
         onTap: action,
         borderRadius: BorderRadius.circular(12),
         child: Container(
@@ -1017,7 +1117,20 @@ class _NavigationRail extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 35),
-        item(Icons.grid_view_rounded, '总览', onHome, selected: true),
+        item(
+          Icons.grid_view_rounded,
+          '总览',
+          onOverview,
+          key: const ValueKey('nav-overview'),
+          selected: page == _DashboardPage.overview,
+        ),
+        item(
+          Icons.receipt_long_rounded,
+          '支出',
+          onExpenses,
+          key: const ValueKey('nav-expenses'),
+          selected: page == _DashboardPage.expenses,
+        ),
         item(Icons.rule_rounded, '规则', onRules),
         const Spacer(),
         item(Icons.folder_outlined, '本地', onStorage),
@@ -1129,7 +1242,7 @@ class RulesDialog extends StatelessWidget {
                     ),
                     const SizedBox(height: 12),
                     const Text(
-                      '• 顶部显示等值总抽数，固定两位小数，小数部分缩小。角色按 120 抽一井、武库按 80 抽一井显示约数。\n• 源石默认计入角色，也可手动切换用途，同一份源石只计算一次。\n• 每天 04:00 切换游戏日。无备注更新当天默认记录，有备注则单独保留。\n• 日趋势采用每个游戏日最后一条有效记录，排除后回退到当天上一条有效记录。\n• 区间净变化包含获取和消耗，漏记日期不补值。日均净变化取所选范围内首尾余额之差，再除以实际间隔天数。',
+                      '• 顶部显示等值总抽数，固定两位小数，小数部分缩小。角色按 120 抽一井、武库按 80 抽一井显示约数。\n• 源石默认计入角色，也可手动切换用途，同一份源石只计算一次。\n• 每天 04:00 切换游戏日。无备注更新当天默认记录，有备注则单独保留。\n• 只记余额不逐笔记收入；抽卡、兑换等大额消耗在「资源支出」中按游戏日补记，可随时补充或修改。\n• 实际获取 = 余额净变化 + 区间支出。\n• 日趋势采用每个游戏日最后一条有效记录，排除后回退到当天上一条有效记录。\n• 区间净变化包含获取和消耗，漏记日期不补值。日均净变化取所选范围内首尾余额之差，再除以实际间隔天数。',
                       style: TextStyle(
                         fontSize: 12,
                         height: 2,

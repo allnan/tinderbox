@@ -15,7 +15,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $bundle 'endfield_resources_tools.ex
     throw '请先执行 flutter build windows --release。'
 }
 if (-not $OutputDirectory) {
-    $OutputDirectory = Join-Path $workspace 'release\终末地资源账本-2.7.3'
+    $OutputDirectory = Join-Path $workspace 'release\终末地资源账本-2.8.3'
 }
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $output) {

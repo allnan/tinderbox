@@ -14,11 +14,32 @@ ResourceRecord record(int day, int hour, int amount, {String note = ''}) =>
       note: note,
     );
 
-LanSyncSnapshot snapshot(ResourceLedger ledger) =>
-    (latest: ledger.latest, daily: ledger.dailyRecords);
+ResourceExpense expense(
+  int day,
+  int hour,
+  int amount, {
+  String? id,
+  String title = '',
+  String description = '',
+}) => ResourceExpense(
+  id: id,
+  date: DateTime(2026, 11, day),
+  recordedAt: DateTime(2026, 11, day, hour),
+  inventory: ResourceInventory(oroberyl: amount),
+  title: title,
+  description: description,
+);
 
-ResourceLedger merge(ResourceLedger ledger, LanSyncSnapshot remote) =>
-    ledger.syncLatest(remote.latest).withSyncedTrend(remote.daily);
+LanSyncSnapshot snapshot(ResourceLedger ledger) => (
+  latest: ledger.latest,
+  daily: ledger.dailyRecords,
+  expenses: ledger.expenses,
+);
+
+ResourceLedger merge(ResourceLedger ledger, LanSyncSnapshot remote) => ledger
+    .syncLatest(remote.latest)
+    .withSyncedTrend(remote.daily)
+    .syncExpenses(remote.expenses);
 
 LanSyncApplied applied(ResourceLedger before, ResourceLedger after) =>
     (snapshot: snapshot(after), changes: LanSyncChanges.between(before, after));
@@ -65,7 +86,7 @@ void main() {
         buildTrend(
           ResourceLedger.fromJson(phone.toJson()),
           ResourceKind.oroberyl,
-          TrendMode.change,
+          TrendMode.both,
         ).single.value,
         1000,
       );
@@ -337,4 +358,97 @@ void main() {
       expect(calls, 1);
     },
   );
+
+  test('exchanges expenses and propagates deletions on later syncs', () async {
+    final address = InternetAddress.loopbackIPv4;
+    final latest = record(4, 9, 1000);
+    final spent = expense(
+      3,
+      21,
+      400,
+      id: 'expense-a',
+      title: '抽小刻',
+      description: '十连',
+    );
+    var desktop = ResourceLedger([latest], [spent]);
+    var phone = ResourceLedger([latest]);
+    final host = await LanSyncHost.start(
+      address,
+      (incoming) async {
+        final before = phone;
+        phone = merge(phone, incoming);
+        return applied(before, phone);
+      },
+      discoveryPort: 0,
+      device: LanSyncDevice.phone,
+    );
+    addTearDown(host.close);
+    final peer = (await discoverLanSync(
+      destination: address,
+      port: host.discoveryPort,
+      device: LanSyncDevice.phone,
+    )).single;
+
+    final firstBefore = desktop;
+    final firstReply = await exchangeLatest(peer, snapshot(desktop));
+    desktop = merge(desktop, firstReply.snapshot);
+    expect(desktop.expenses.single, spent);
+    expect(desktop.expenses.single.title, '抽小刻');
+    expect(desktop.expenses.single.description, '十连');
+    expect(phone.expenses.single.title, '抽小刻');
+    expect(phone.expenses.single.inventory.oroberyl, 400);
+    expect(LanSyncChanges.between(firstBefore, desktop).isEmpty, isTrue);
+    expect(
+      lanSyncSummary(
+        local: applied(firstBefore, desktop),
+        peerChanges: firstReply.peerChanges,
+        peerLabel: '手机',
+      ),
+      '同步完成\n最新记录：两端已一致\n图表：本次无变化\n支出：手机更新了 1 条',
+    );
+
+    phone = phone.removeExpense(spent.id, DateTime(2026, 11, 5, 9));
+    final secondBefore = desktop;
+    final secondReply = await exchangeLatest(peer, snapshot(desktop));
+    desktop = merge(desktop, secondReply.snapshot);
+    expect(desktop.activeExpenses, isEmpty);
+    expect(desktop.expenseById(spent.id)!.deleted, isTrue);
+    expect(
+      lanSyncSummary(
+        local: applied(secondBefore, desktop),
+        peerChanges: secondReply.peerChanges,
+        peerLabel: '手机',
+      ),
+      '同步完成\n最新记录：两端已一致\n图表：本次无变化\n支出：本机更新了 1 条',
+    );
+    final settled = desktop;
+    final thirdReply = await exchangeLatest(peer, snapshot(desktop));
+    expect(thirdReply.peerChanges!.isEmpty, isTrue);
+    expect(merge(desktop, thirdReply.snapshot), same(settled));
+  });
+
+  test('counts expense transfers separately from chart changes', () {
+    final latest = record(5, 10, 1500);
+    final before = ResourceLedger([latest]);
+    final spent = expense(4, 20, 400, id: 'expense-a');
+    final after = before.saveExpense(spent);
+    final changes = LanSyncChanges.between(before, after);
+    expect(changes.latestChanged, isFalse);
+    expect(changes.chartDaysChanged, 0);
+    expect(changes.expensesChanged, 1);
+    expect(changes.isEmpty, isFalse);
+    expect(LanSyncChanges.between(after, after).isEmpty, isTrue);
+    final deleted = after.removeExpense(spent.id, DateTime(2026, 11, 5));
+    expect(LanSyncChanges.between(after, deleted).expensesChanged, 1);
+    final decoded = LanSyncChanges.fromJson(
+      jsonDecode(jsonEncode(changes.toJson())),
+    );
+    expect(decoded.expensesChanged, 1);
+    expect(
+      LanSyncChanges.fromJson(
+        jsonDecode('{"latestChanged":false,"chartDaysChanged":0}'),
+      ).expensesChanged,
+      0,
+    );
+  });
 }
