@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Recent session marks",
+    "description": "Adds a small vertical bar before each Session title in the sidebar's workspace list and colors it by when that Session was last active: green for today, blue for yesterday, indigo within the last 7 days, and gray for older Sessions. The bar keeps one shape; only the color changes, and today/yesterday follow the browser's local calendar day. Archived Sessions, the blank New Session row, and rows that already show a status dot render no bar. The plugin reads only the local Session list (title and last-activity time) held in the browser; it makes no network requests and writes no files. Turn the plugin off to remove every bar.",
+    "detail": "docs/DETAIL.md"
+  }
+}

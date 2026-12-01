@@ -26,6 +26,7 @@
 | <img src="./yao-pocket-pet/icon.png" width="48" height="48" alt=""> | 阿咬宠物机 | 手机优先的像素风虚拟宠物，支持部位触摸、场景移动、追叶子、躲猫猫、喂食护理和日常陪伴记录。 | v1.7；新增交互与新版真机画面待验证。 | [yao-pocket-pet](./yao-pocket-pet/) | — | — |
 | <img src="./tinderkit/icon.png" width="48" height="48" alt=""> | TinderKit 工具集 | 待开发的 Windows 小工具集：常驻宿主 + 插件式工具，技术栈 C# + .NET 10 + WPF；当前只保留软件方案。 | 方案阶段，未开始编码；仅有架构与开发约定文档。 | [tinderkit](./tinderkit/) | — | — |
 | <img src="./pin-hao-mao/icon.png" width="48" height="48" alt=""> | 拼好猫（待做） | 待做的猫主题项目，当前仅保存原始想法。 | 尚未开发；仅保存原始想法。 | [pin-hao-mao](./pin-hao-mao/) | — | — |
+| <img src="./dsh-session-recents/icon.svg" width="48" height="48" alt=""> | 会话近期标记（DSH 插件） | DeepSeek Harness Web 侧边栏插件：按会话最近活动时间在标题左侧显示分色色条（今天绿、昨天蓝、近 7 天靛、更早灰）。 | v0.1.0；单元检查 4/4 通过；真实页面视觉待验证。 | [dsh-session-recents](./dsh-session-recents/) | — | — |
 
 `—` 表示目前没有确认的安装/部署目录或测试目录。
 
@@ -62,6 +63,7 @@
 - 阿咬宠物机：[使用说明](./yao-pocket-pet/docs/使用说明.md) · [开发说明](./yao-pocket-pet/docs/开发说明.md) · [资料来源与角色设定](./yao-pocket-pet/docs/资料来源与角色设定.md) · [设计核对](./yao-pocket-pet/docs/设计核对.md)。
 - TinderKit 工具集：[使用说明](./tinderkit/docs/使用说明.md) · [开发说明](./tinderkit/docs/开发说明.md) · [架构说明](./tinderkit/docs/架构说明.md)。
 - 拼好猫（待做）：[想法记录](./pin-hao-mao/docs/想法记录.md) · [开发说明](./pin-hao-mao/docs/开发说明.md)。
+- 会话近期标记：[使用说明](./dsh-session-recents/docs/使用说明.md) · [开发说明](./dsh-session-recents/docs/开发说明.md)。
 
 ### 组件与依赖库
 

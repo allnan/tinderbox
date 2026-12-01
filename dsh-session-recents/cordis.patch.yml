@@ -1,0 +1,6 @@
+# Bundle patch: mount this package as one loader row in the profile.
+# The row carries no Host config; the browser half reads the live Session
+# list from the client and renders the recency bar in each sidebar row.
+- insert:
+    - id: dsh-session-recents
+      name: dsh-session-recents
