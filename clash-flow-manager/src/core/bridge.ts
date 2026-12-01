@@ -25,6 +25,7 @@ export type Source = {
   lastUpdated: string
   lastError: string
   subscriptionInfo?: SubscriptionInfo | null
+  proxyServerNameservers?: string[]
 }
 
 export type SourceSyncResult = {
@@ -95,6 +96,7 @@ export type SavedPolicy = {
   config: PolicyConfig
   updatedAt: string
   pinned: boolean
+  sourceIds?: string[] | null
 }
 
 export type PolicyLibrary = {
@@ -252,6 +254,8 @@ export const api = {
   checkSubscriptionProxy: () => invoke<boolean>('subscription_proxy_check'),
   savePolicy: (policy: PolicyConfig, policyId: string | null, activate: boolean) => invoke<PolicySaveResult>('policy_save', { policy, policyId, activate }),
   activatePolicy: (id: string) => invoke<void>('policy_activate', { id }),
+  duplicatePolicy: (id: string) => invoke<PolicySaveResult>('policy_duplicate', { id }),
+  savePolicySourceSelection: (policyId: string, sourceIds: string[] | null) => invoke<PolicyLibrary>('policy_source_selection_save', { policyId, sourceIds }),
   renamePolicy: (id: string, name: string) => invoke<void>('policy_rename', { id, name }),
   setPolicyPinned: (id: string, pinned: boolean) => invoke<void>('policy_set_pinned', { id, pinned }),
   deletePolicy: (id: string) => invoke<void>('policy_delete', { id }),

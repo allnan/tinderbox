@@ -21,6 +21,14 @@ use crate::{
 
 const SUBSCRIPTION_USER_AGENT: &str = "clash-verge/v2.4.0";
 
+fn active_policy_source_ids(state: &Arc<AppState>) -> Result<Option<Vec<String>>, String> {
+    let library = state
+        .policy_library
+        .read()
+        .map_err(|_| "策略库锁定失败")?;
+    Ok(library.active_source_ids().map(|ids| ids.to_vec()))
+}
+
 pub fn http_client(proxy: &str, timeout_seconds: u64) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_seconds))
@@ -236,6 +244,7 @@ async fn sync_sources_for(
     origin: &str,
     cancellation: Option<&AtomicBool>,
 ) -> Result<SourceSyncResult, String> {
+    let selected_source_ids = active_policy_source_ids(state)?;
     if only_source_id.is_none() && cancellation.is_some() {
         let waiting_sources = state
             .sources
@@ -244,7 +253,13 @@ async fn sync_sources_for(
             .clone();
         let waiting_targets = waiting_sources
             .iter()
-            .filter(|source| source.enabled)
+            .filter(|source| {
+                source.enabled
+                    && crate::model::policy_source_selected(
+                        selected_source_ids.as_deref(),
+                        &source.id,
+                    )
+            })
             .collect::<Vec<_>>();
         set_source_sync_progress(
             state,
@@ -311,33 +326,58 @@ async fn sync_sources_for(
     };
     let using_proxy =
         !subscription_proxy.is_empty() && !subscription_proxy.eq_ignore_ascii_case("direct");
-    let client = http_client(subscription_proxy, 45)?;
     let mut updated_sources = sources.clone();
     if let Some(source_id) = only_source_id {
         if !sources.iter().any(|source| source.id == source_id) {
             return Err("找不到要刷新的订阅来源".into());
         }
+        if !crate::model::policy_source_selected(selected_source_ids.as_deref(), source_id) {
+            return Err("此订阅未被当前生效方案选中，未执行刷新".into());
+        }
     }
-    let mut updated_nodes = if let Some(source_id) = only_source_id {
-        old_nodes
-            .iter()
-            .filter(|node| node.source_id != source_id)
-            .cloned()
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let mut errors = Vec::new();
-    let now = Local::now().to_rfc3339();
     let targets = sources
         .iter()
         .filter(|source| {
             only_source_id
                 .map(|source_id| source.id == source_id)
-                .unwrap_or(source.enabled)
+                .unwrap_or_else(|| {
+                    source.enabled
+                        && crate::model::policy_source_selected(
+                            selected_source_ids.as_deref(),
+                            &source.id,
+                        )
+                })
         })
         .cloned()
         .collect::<Vec<_>>();
+    let target_ids = targets
+        .iter()
+        .map(|source| source.id.as_str())
+        .collect::<HashSet<_>>();
+    let mut updated_nodes = old_nodes
+        .iter()
+        .filter(|node| !target_ids.contains(node.source_id.as_str()))
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut errors = Vec::new();
+    let now = Local::now().to_rfc3339();
+    if targets.is_empty() {
+        let message = "当前生效方案没有已启用的订阅来源可刷新";
+        set_sync_status(state, message);
+        let node_count = updated_nodes
+            .iter()
+            .filter(|node| {
+                crate::model::policy_source_selected(selected_source_ids.as_deref(), &node.source_id)
+            })
+            .count();
+        return Ok(SourceSyncResult {
+            sources: updated_sources,
+            node_count,
+            errors,
+            updated_at: now,
+        });
+    }
+    let client = http_client(subscription_proxy, 45)?;
     if cancellation.is_some() {
         if let Some(source_id) = only_source_id {
             let source = targets
@@ -562,7 +602,12 @@ async fn sync_sources_for(
                 profile_web_page_url.as_deref(),
                 &body,
             );
-            Ok((conversion::tag_nodes(source, configs), subscription_info))
+            let proxy_server_nameservers = conversion::parse_subscription_dns(&body);
+            Ok((
+                conversion::tag_nodes(source, configs),
+                subscription_info,
+                proxy_server_nameservers,
+            ))
         };
         let result = if let Some(cancel) = cancellation {
             tokio::select! {
@@ -577,11 +622,12 @@ async fn sync_sources_for(
             result.await
         };
         match result {
-            Ok((mut nodes, subscription_info)) => {
+            Ok((mut nodes, subscription_info, proxy_server_nameservers)) => {
                 updated_sources[source_index].node_count = nodes.len();
                 updated_sources[source_index].last_updated = now.clone();
                 updated_sources[source_index].last_error.clear();
                 updated_sources[source_index].subscription_info = subscription_info;
+                updated_sources[source_index].proxy_server_nameservers = proxy_server_nameservers;
                 updated_nodes.append(&mut nodes);
             }
             Err(error) => {
@@ -709,6 +755,7 @@ async fn sync_sources_for(
         current_source.last_updated = fetched_source.last_updated;
         current_source.last_error = fetched_source.last_error;
         current_source.subscription_info = fetched_source.subscription_info;
+        current_source.proxy_server_nameservers = fetched_source.proxy_server_nameservers;
         let mut merged_nodes = state.nodes.read().map_err(|_| "读取节点失败")?.clone();
         merged_nodes.retain(|node| node.source_id != source_id);
         merged_nodes.extend(
@@ -787,6 +834,12 @@ async fn sync_sources_for(
         );
         return Err(error);
     }
+    let active_node_count = updated_nodes
+        .iter()
+        .filter(|node| {
+            crate::model::policy_source_selected(selected_source_ids.as_deref(), &node.source_id)
+        })
+        .count();
     let status = if let Some(source_id) = only_source_id {
         let source_name = updated_sources
             .iter()
@@ -803,11 +856,10 @@ async fn sync_sources_for(
             format!("{source_name} 刷新失败，已保留 {source_node_count} 个旧节点")
         }
     } else if errors.is_empty() {
-        format!("同步完成：{} 个节点", updated_nodes.len())
+        format!("同步完成：当前方案有 {active_node_count} 个节点")
     } else {
         format!(
-            "部分同步失败：{} 个节点可用，{} 项来源报错",
-            updated_nodes.len(),
+            "部分同步失败：当前方案有 {active_node_count} 个节点，{} 项来源报错",
             errors.len()
         )
     };
@@ -817,7 +869,7 @@ async fn sync_sources_for(
     }
     Ok(SourceSyncResult {
         sources: updated_sources,
-        node_count: updated_nodes.len(),
+        node_count: active_node_count,
         errors,
         updated_at: now,
     })
@@ -897,10 +949,23 @@ pub async fn auto_sync_loop(state: Arc<AppState>) {
                 .unwrap_or(true)
         });
         if due {
-            let has_enabled = state
-                .sources
-                .read()
-                .map(|sources| sources.iter().any(|source| source.enabled))
+            let has_enabled = active_policy_source_ids(&state)
+                .ok()
+                .and_then(|selected_ids| {
+                    state
+                        .sources
+                        .read()
+                        .ok()
+                        .map(|sources| {
+                            sources.iter().any(|source| {
+                                source.enabled
+                                    && crate::model::policy_source_selected(
+                                        selected_ids.as_deref(),
+                                        &source.id,
+                                    )
+                            })
+                        })
+                })
                 .unwrap_or(false);
             if has_enabled {
                 let failed = sync_sources(&state)
@@ -996,7 +1061,7 @@ pub fn save_source(state: &Arc<AppState>, mut source: Source) -> Result<Vec<Sour
     if source.id.is_empty() {
         source.id = uuid::Uuid::new_v4().to_string();
     }
-    let (output, node_format_changed) = {
+    let (output, node_format_changed, source_added) = {
         let mut sources = state.sources.write().map_err(|_| "订阅来源锁定失败")?;
         if let Some(index) = sources.iter().position(|existing| existing.id == source.id) {
             let previous = &sources[index];
@@ -1010,17 +1075,43 @@ pub fn save_source(state: &Arc<AppState>, mut source: Source) -> Result<Vec<Sour
             source.node_count = sources[index].node_count;
             source.last_updated = sources[index].last_updated.clone();
             source.last_error = sources[index].last_error.clone();
+            // 专用 DNS 只来自订阅内容本身，不能由界面写入；沿用上次刷新结果，直到下一次刷新成功。
+            source.proxy_server_nameservers = sources[index].proxy_server_nameservers.clone();
             if source.url != sources[index].url {
                 source.subscription_info = None;
             }
             sources[index] = source.clone();
-            (sources.clone(), node_format_changed)
+            (sources.clone(), node_format_changed, false)
         } else {
+            source.proxy_server_nameservers.clear();
             sources.push(source.clone());
-            (sources.clone(), false)
+            (sources.clone(), false, true)
         }
     };
     state.save_sources()?;
+    if source_added {
+        let mut library = state
+            .policy_library
+            .write()
+            .map_err(|_| "策略库锁定失败")?;
+        let active_id = library.active_id.clone();
+        let mut policy_selection_changed = false;
+        if let Some(active) = library
+            .items
+            .iter_mut()
+            .find(|item| item.id == active_id)
+        {
+            if let Some(source_ids) = &mut active.source_ids {
+                if !source_ids.contains(&source.id) {
+                    source_ids.push(source.id.clone());
+                    policy_selection_changed = true;
+                }
+            }
+        }
+        if policy_selection_changed {
+            paths::write_json("policy-library.json", &*library)?;
+        }
+    }
     if node_format_changed {
         {
             let mut nodes = state.nodes.write().map_err(|_| "节点数据锁定失败")?;
@@ -1078,6 +1169,23 @@ pub fn delete_source(state: &Arc<AppState>, source_id: &str) -> Result<Vec<Sourc
     }
     state.save_sources()?;
     state.save_nodes()?;
+    {
+        let mut library = state
+            .policy_library
+            .write()
+            .map_err(|_| "策略库锁定失败")?;
+        let mut changed = false;
+        for saved in &mut library.items {
+            if let Some(source_ids) = &mut saved.source_ids {
+                let previous_len = source_ids.len();
+                source_ids.retain(|id| id != source_id);
+                changed |= source_ids.len() != previous_len;
+            }
+        }
+        if changed {
+            paths::write_json("policy-library.json", &*library)?;
+        }
+    }
     let mut settings = state.settings.read().map_err(|_| "读取设置失败")?.clone();
     if settings.profile_traffic_source_id == source_id {
         settings.profile_traffic_source_id.clear();
@@ -1440,6 +1548,7 @@ pub fn save_policy_entry(
             config: policy.clone(),
             updated_at: now,
             pinned: false,
+            source_ids: None,
         });
     }
     if activate {
@@ -1812,6 +1921,119 @@ pub fn activate_policy_entry(state: &Arc<AppState>, id: &str) -> Result<(), Stri
     }
     state.save_policy()?;
     state.regenerate_profile()
+}
+
+pub fn duplicate_policy_entry(
+    state: &Arc<AppState>,
+    id: &str,
+) -> Result<crate::model::PolicySaveResult, String> {
+    let mut library = state.policy_library.write().map_err(|_| "策略库锁定失败")?;
+    let original = library
+        .items
+        .iter()
+        .find(|item| item.id == id)
+        .cloned()
+        .ok_or_else(|| "找不到此本机方案".to_string())?;
+    let base_name = format!("{} 副本", original.name.trim());
+    let mut name = base_name.clone();
+    let mut suffix = 2;
+    while library
+        .items
+        .iter()
+        .any(|item| item.name.eq_ignore_ascii_case(&name))
+    {
+        name = format!("{base_name} ({suffix})");
+        suffix += 1;
+    }
+
+    let mut config = original.config.clone();
+    config.template_name = name.clone();
+    let saved_id = uuid::Uuid::new_v4().to_string();
+    library.items.push(crate::model::SavedPolicy {
+        id: saved_id.clone(),
+        name,
+        config,
+        updated_at: Local::now().to_rfc3339(),
+        pinned: false,
+        source_ids: original.source_ids.clone(),
+    });
+    if let Err(error) = paths::write_json("policy-library.json", &*library) {
+        library.items.pop();
+        return Err(error);
+    }
+    Ok(crate::model::PolicySaveResult {
+        library: library.clone(),
+        saved_id,
+    })
+}
+
+pub fn save_policy_source_selection(
+    state: &Arc<AppState>,
+    policy_id: &str,
+    requested_source_ids: Option<Vec<String>>,
+) -> Result<PolicyLibrary, String> {
+    let sources = state
+        .sources
+        .read()
+        .map_err(|_| "读取订阅来源失败")?
+        .clone();
+    let source_ids = if let Some(requested) = requested_source_ids {
+        let requested_set = requested.iter().map(String::as_str).collect::<HashSet<_>>();
+        if requested_set.len() != requested.len() {
+            return Err("订阅来源选择中存在重复项目".into());
+        }
+        if requested_set
+            .iter()
+            .any(|source_id| !sources.iter().any(|source| source.id.as_str() == *source_id))
+        {
+            return Err("订阅来源已变化，请刷新后重新选择".into());
+        }
+        Some(
+            sources
+                .iter()
+                .filter(|source| requested_set.contains(source.id.as_str()))
+                .map(|source| source.id.clone())
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        None
+    };
+
+    let mut library = state
+        .policy_library
+        .write()
+        .map_err(|_| "策略库锁定失败")?;
+    let index = library
+        .items
+        .iter()
+        .position(|item| item.id == policy_id)
+        .ok_or_else(|| "找不到此本机方案".to_string())?;
+    let previous_source_ids = library.items[index].source_ids.clone();
+    if previous_source_ids == source_ids {
+        return Ok(library.clone());
+    }
+    library.items[index].source_ids = source_ids;
+    let is_active = library.active_id == policy_id;
+    if let Err(error) = paths::write_json("policy-library.json", &*library) {
+        library.items[index].source_ids = previous_source_ids;
+        return Err(error);
+    }
+    let saved_library = library.clone();
+    drop(library);
+
+    if is_active {
+        if let Err(error) = state.regenerate_profile() {
+            if let Ok(mut library) = state.policy_library.write() {
+                if let Some(saved) = library.items.iter_mut().find(|item| item.id == policy_id) {
+                    saved.source_ids = previous_source_ids;
+                }
+                let _ = paths::write_json("policy-library.json", &*library);
+            }
+            let _ = state.regenerate_profile();
+            return Err(error);
+        }
+    }
+    Ok(saved_library)
 }
 
 pub fn rename_policy_entry(state: &Arc<AppState>, id: &str, name: &str) -> Result<(), String> {

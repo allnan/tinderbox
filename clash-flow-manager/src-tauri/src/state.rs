@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
         Arc, Mutex, RwLock,
@@ -58,6 +58,7 @@ impl AppState {
                 config: policy.clone(),
                 updated_at: chrono::Local::now().to_rfc3339(),
                 pinned: false,
+                source_ids: None,
             });
             paths::write_json("policy-library.json", &policy_library)?;
         } else {
@@ -75,6 +76,21 @@ impl AppState {
             {
                 policy = active.config.clone();
             }
+        }
+        let known_source_ids = sources
+            .iter()
+            .map(|source| source.id.as_str())
+            .collect::<HashSet<_>>();
+        let mut source_selection_changed = false;
+        for saved in &mut policy_library.items {
+            if let Some(selected_ids) = &mut saved.source_ids {
+                let previous_len = selected_ids.len();
+                selected_ids.retain(|id| known_source_ids.contains(id.as_str()));
+                source_selection_changed |= selected_ids.len() != previous_len;
+            }
+        }
+        if source_selection_changed {
+            paths::write_json("policy-library.json", &policy_library)?;
         }
         let mut rule_set_library: RuleSetLibrary =
             paths::ensure_json("rule-set-library.json", RuleSetLibrary::default());
@@ -137,8 +153,28 @@ impl AppState {
             paths::write_json("nodes.json", &nodes)?;
         }
         let profile_path = data_dir.join("generated-profile.yaml");
-        let yaml = crate::policy::generate_profile(&nodes, &sources, &policy, &settings)?;
-        let selected_info = sources
+        let active_source_ids = policy_library.active_source_ids().map(|ids| ids.to_vec());
+        let selected_sources = sources
+            .iter()
+            .filter(|source| {
+                crate::model::policy_source_selected(active_source_ids.as_deref(), &source.id)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let selected_nodes = nodes
+            .iter()
+            .filter(|node| {
+                crate::model::policy_source_selected(active_source_ids.as_deref(), &node.source_id)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let yaml = crate::policy::generate_profile(
+            &selected_nodes,
+            &selected_sources,
+            &policy,
+            &settings,
+        )?;
+        let selected_info = selected_sources
             .iter()
             .find(|source| source.id == settings.profile_traffic_source_id)
             .and_then(|source| source.subscription_info.as_ref());
@@ -269,15 +305,40 @@ impl AppState {
 
     pub fn regenerate_profile(&self) -> Result<(), String> {
         let sources = self.sources.read().map_err(|_| "订阅数据锁定失败")?.clone();
-        let nodes = self.nodes.read().map_err(|_| "节点数据锁定失败")?;
-        let policy = self.policy.read().map_err(|_| "策略配置锁定失败")?;
-        let settings = self.settings.read().map_err(|_| "应用设置锁定失败")?;
-        let yaml = crate::policy::generate_profile(&nodes, &sources, &policy, &settings)?;
+        let nodes = self.nodes.read().map_err(|_| "节点数据锁定失败")?.clone();
+        let policy = self.policy.read().map_err(|_| "策略配置锁定失败")?.clone();
+        let settings = self.settings.read().map_err(|_| "应用设置锁定失败")?.clone();
+        let policy_library = self
+            .policy_library
+            .read()
+            .map_err(|_| "策略库锁定失败")?
+            .clone();
+        let source_ids = policy_library.active_source_ids().map(|ids| ids.to_vec());
+        let selected_sources = sources
+            .iter()
+            .filter(|source| {
+                crate::model::policy_source_selected(source_ids.as_deref(), &source.id)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let selected_nodes = nodes
+            .iter()
+            .filter(|node| {
+                crate::model::policy_source_selected(source_ids.as_deref(), &node.source_id)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let yaml = crate::policy::generate_profile(
+            &selected_nodes,
+            &selected_sources,
+            &policy,
+            &settings,
+        )?;
         let profile_path = paths::data_dir().join("generated-profile.yaml");
         let metadata_path = paths::data_dir().join("profile-metadata.json");
         let previous_profile = std::fs::read(&profile_path).ok();
         let previous_metadata = std::fs::read(&metadata_path).ok();
-        let selected_info = sources
+        let selected_info = selected_sources
             .iter()
             .find(|source| source.id == settings.profile_traffic_source_id)
             .and_then(|source| source.subscription_info.as_ref());

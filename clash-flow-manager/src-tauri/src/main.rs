@@ -101,6 +101,8 @@ fn main() {
             commands::rule_set_save,
             commands::rule_set_delete,
             commands::policy_activate,
+            commands::policy_duplicate,
+            commands::policy_source_selection_save,
             commands::policy_rename,
             commands::policy_set_pinned,
             commands::policy_delete,

@@ -40,6 +40,10 @@ pub struct Source {
     pub last_error: String,
     #[serde(default)]
     pub subscription_info: Option<SubscriptionInfo>,
+    /// 订阅自带、用于解析代理服务器域名的专用 DNS（Clash YAML 的 dns.proxy-server-nameserver）。
+    /// 只保存服务商确实提供的条目；刷新成功时覆盖，刷新失败时保留上次结果。
+    #[serde(default)]
+    pub proxy_server_nameservers: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -178,6 +182,10 @@ pub struct SavedPolicy {
     pub updated_at: String,
     #[serde(default)]
     pub pinned: bool,
+    /// `None` keeps legacy schemes compatible by including every subscription source.
+    /// `Some(ids)` restricts this scheme to the explicitly selected sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_ids: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -185,6 +193,19 @@ pub struct SavedPolicy {
 pub struct PolicyLibrary {
     pub active_id: String,
     pub items: Vec<SavedPolicy>,
+}
+
+impl PolicyLibrary {
+    pub fn active_source_ids(&self) -> Option<&[String]> {
+        self.items
+            .iter()
+            .find(|item| item.id == self.active_id)
+            .and_then(|item| item.source_ids.as_deref())
+    }
+}
+
+pub fn policy_source_selected(source_ids: Option<&[String]>, source_id: &str) -> bool {
+    source_ids.map_or(true, |ids| ids.iter().any(|id| id == source_id))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

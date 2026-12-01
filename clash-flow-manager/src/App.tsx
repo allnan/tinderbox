@@ -15,6 +15,7 @@ type Page = 'sources' | 'policy' | 'rulesets' | 'profile' | 'usage' | 'settings'
 type Toast = { type: 'success' | 'error'; text: string }
 type RuleSetTask = { kind: 'single'; id: string; sync: boolean } | { kind: 'bulk'; sync: boolean; completed: number; total: number }
 type SourceSyncTask = SourceSyncProgress & { pending?: boolean }
+type PolicySourceSelection = string[] | null | undefined
 type PublicRuleSetSource = 'blackmatrix7' | 'acl4ssr' | 'metacubex' | 'loyalsoldier' | 'sukka'
 type RuleSetPurposeCategory = (typeof ruleSetPurposeCategories)[number]
 type PublicRuleSetPreset = {
@@ -72,6 +73,10 @@ type RangePreset = 'today' | '7d' | '30d' | 'custom'
 type ProxyProtocol = 'http' | 'https' | 'socks5' | 'socks5h' | 'direct'
 type ProxyForm = { protocol: ProxyProtocol; host: string; port: string; auth: string }
 const nodeNameCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
+
+function policyUsesSource(sourceIds: PolicySourceSelection, sourceId: string): boolean {
+  return sourceIds == null || sourceIds.includes(sourceId)
+}
 
 function sortProxyNodes(nodes: ProxyNode[]): ProxyNode[] {
   return [...nodes].sort((a, b) => {
@@ -419,11 +424,33 @@ export function App() {
     if (page === 'policy') contentRef.current?.scrollTo(0, 0)
   }, [page, policyEditorOpen])
 
-  const totalNodes = snapshot?.nodes.length ?? 0
-  const totalUsage = (usage?.upload ?? 0) + (usage?.download ?? 0)
-  const enabledSources = snapshot?.sources.filter((source) => source.enabled).length ?? 0
-  const generatedGroups = useMemo(() => generatedPolicyGroups(snapshot?.nodes ?? [], snapshot?.sources ?? [], snapshot?.settings.autoGroupNameParts ?? defaultAutoGroupNameParts), [snapshot?.nodes, snapshot?.sources, snapshot?.settings.autoGroupNameParts])
+  const activePolicyId = snapshot?.policyLibrary.activeId
+  const activeSavedPolicy = snapshot?.policyLibrary.items.find((item) => item.id === activePolicyId)
   const selectedSavedPolicy = snapshot?.policyLibrary.items.find((item) => item.id === selectedPolicyId)
+  const activePolicySourceIds = activeSavedPolicy?.sourceIds
+  const selectedPolicySourceIds = selectedSavedPolicy?.sourceIds
+  const activePolicySources = useMemo(
+    () => (snapshot?.sources ?? []).filter((source) => policyUsesSource(activePolicySourceIds, source.id)),
+    [snapshot?.sources, activePolicySourceIds],
+  )
+  const activePolicyNodes = useMemo(
+    () => (snapshot?.nodes ?? []).filter((node) => policyUsesSource(activePolicySourceIds, node.sourceId)),
+    [snapshot?.nodes, activePolicySourceIds],
+  )
+  const selectedPolicySources = useMemo(
+    () => (snapshot?.sources ?? []).filter((source) => policyUsesSource(selectedPolicySourceIds, source.id)),
+    [snapshot?.sources, selectedPolicySourceIds],
+  )
+  const selectedPolicyNodes = useMemo(
+    () => (snapshot?.nodes ?? []).filter((node) => policyUsesSource(selectedPolicySourceIds, node.sourceId)),
+    [snapshot?.nodes, selectedPolicySourceIds],
+  )
+  const totalNodes = activePolicyNodes.length
+  const totalUsage = (usage?.upload ?? 0) + (usage?.download ?? 0)
+  const enabledSources = activePolicySources.filter((source) => source.enabled).length
+  const generatedGroups = useMemo(() => generatedPolicyGroups(activePolicyNodes, activePolicySources, snapshot?.settings.autoGroupNameParts ?? defaultAutoGroupNameParts), [activePolicyNodes, activePolicySources, snapshot?.settings.autoGroupNameParts])
+  const sourceGeneratedGroups = useMemo(() => generatedPolicyGroups(snapshot?.nodes ?? [], snapshot?.sources ?? [], snapshot?.settings.autoGroupNameParts ?? defaultAutoGroupNameParts), [snapshot?.nodes, snapshot?.sources, snapshot?.settings.autoGroupNameParts])
+  const selectedPolicyGeneratedGroups = useMemo(() => generatedPolicyGroups(selectedPolicyNodes, selectedPolicySources, snapshot?.settings.autoGroupNameParts ?? defaultAutoGroupNameParts), [selectedPolicyNodes, selectedPolicySources, snapshot?.settings.autoGroupNameParts])
   const policyViewKey = selectedPolicyId ?? 'new-policy-draft'
   const autoGroupsCollapsed = collapsedAutoGroupsByPolicy[policyViewKey] ?? false
   const policyDirty = !policyDraft || !selectedPolicyId || !selectedSavedPolicy
@@ -673,9 +700,9 @@ export function App() {
 
   async function runSyncAction(action: (taskId: string) => Promise<SourceSyncResult>, title: string) {
     if (busy || activeSourceRefreshIds.current.size > 0 || sourceSyncTasks.some((task) => task.active)) return
-    const total = snapshot?.sources.filter((source) => source.enabled).length ?? 0
+    const total = activePolicySources.filter((source) => source.enabled).length
     if (total === 0) {
-      setToast({ type: 'error', text: '没有启用的订阅来源，本次未更新节点。' })
+      setToast({ type: 'error', text: '当前生效方案没有已启用的订阅来源，本次未更新节点。' })
       return
     }
     const taskId = `manual-all-${crypto.randomUUID()}`
@@ -689,10 +716,10 @@ export function App() {
           type: 'error',
           text: `${title}未完全成功：${result.errors.length} 个来源报错，当前节点池有 ${result.nodeCount} 个节点。失败详情见各来源卡片。`,
         })
-      } else if (result.sources.some((source) => source.enabled)) {
+      } else if (total > 0) {
         setToast({ type: 'success', text: `${title}完成，共 ${result.nodeCount} 个节点。` })
       } else {
-        setToast({ type: 'error', text: '没有启用的订阅来源，本次未更新节点。' })
+        setToast({ type: 'error', text: '当前生效方案没有可刷新的订阅来源。' })
       }
     } catch (error) {
       const message = String(error)
@@ -711,6 +738,10 @@ export function App() {
 
   async function runSourceSyncAction(source: Source, saveBeforeRefresh = false, closeNewSource = false) {
     if (busy || activeSourceRefreshIds.current.has(source.id) || sourceSyncTasks.some((task) => task.active && task.sourceId === source.id)) return
+    if (!closeNewSource && !policyUsesSource(activeSavedPolicy?.sourceIds, source.id)) {
+      setToast({ type: 'error', text: '这条订阅未被当前生效方案选中，本次未刷新。' })
+      return
+    }
     activeSourceRefreshIds.current.add(source.id)
     const taskId = `single-${source.id}-${crypto.randomUUID()}`
     const stopTracking = startSourceSyncTracking('single', 1, source.id, source.name, taskId, 'manual')
@@ -805,6 +836,31 @@ export function App() {
       setToast({ type: 'success', text: savingActivePolicy ? `「${savedPolicy?.name ?? policyDraft.templateName}」已保存并更新当前配置` : `「${savedPolicy?.name ?? policyDraft.templateName}」已保存；当前启用方案未改变` })
     } catch (error) {
       setToast({ type: 'error', text: String(error) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function savePolicySourceSelection(policyId: string, sourceIds: string[] | null): Promise<boolean> {
+    const saved = snapshot?.policyLibrary.items.find((item) => item.id === policyId)
+    if (!saved) {
+      setToast({ type: 'error', text: '找不到要设置订阅来源的方案，请刷新后重试。' })
+      return false
+    }
+    setBusy(true)
+    try {
+      await api.savePolicySourceSelection(policyId, sourceIds)
+      await refreshSnapshot()
+      setToast({
+        type: 'success',
+        text: policyId === snapshot?.policyLibrary.activeId
+          ? `「${saved.name}」的订阅选择已保存，当前配置已更新。`
+          : `「${saved.name}」的订阅选择已保存。`,
+      })
+      return true
+    } catch (error) {
+      setToast({ type: 'error', text: String(error) })
+      return false
     } finally {
       setBusy(false)
     }
@@ -992,7 +1048,10 @@ export function App() {
   }
 
   async function closePolicyEditor() {
-    if (policyDirty && !await requestConfirmation('放弃当前未保存的策略方案修改并返回方案列表？', { title: '返回方案列表', confirmLabel: '放弃修改并返回' })) return
+    if (policyDirty) {
+      if (!await requestConfirmation('放弃当前未保存的策略方案修改并返回方案列表？', { title: '返回方案列表', confirmLabel: '放弃修改并返回' })) return
+      discardPolicyChanges()
+    }
     setPolicyEditorOpen(false)
     setPage('policy')
   }
@@ -1034,6 +1093,27 @@ export function App() {
       setSelectedPolicyId(id)
       setPolicyDraft(item.config)
       setToast({ type: 'success', text: `已启用「${item.name}」并更新配置` })
+    } catch (error) {
+      setToast({ type: 'error', text: String(error) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function duplicatePolicy(id: string) {
+    if (policyDirty && !await requestConfirmation('当前方案有未保存的修改。打开副本会放弃这些修改，是否继续？', { title: '放弃未保存修改', confirmLabel: '继续复制' })) return
+    setBusy(true)
+    try {
+      const result = await api.duplicatePolicy(id)
+      const copy = result.library.items.find((item) => item.id === result.savedId)
+      if (!copy) throw new Error('方案已复制，但未能读取副本')
+      ++latestSnapshotRequest.current
+      setSnapshot((current) => current ? { ...current, policyLibrary: result.library } : current)
+      setSelectedPolicyId(copy.id)
+      setPolicyDraft(copy.config)
+      setPresetCandidate(null)
+      setPolicyEditorOpen(true)
+      setToast({ type: 'success', text: `已创建「${copy.name}」` })
     } catch (error) {
       setToast({ type: 'error', text: String(error) })
     } finally {
@@ -1198,12 +1278,15 @@ export function App() {
             snapshot={snapshot}
             settings={settingsDraft}
             savedSettings={snapshot?.settings ?? null}
+            currentPolicyName={activeSavedPolicy?.name ?? '当前方案'}
+            selectedSourceIds={activeSavedPolicy?.sourceIds}
             onAutoGroupNamePartsChange={(parts) => setSettingsDraft((current) => current ? { ...current, autoGroupNameParts: parts } : current)}
             saveAutoGroupNameParts={(parts) => {
               const base = snapshot?.settings
               if (base) void runAction(() => api.saveSettings({ ...base, autoGroupNameParts: parts }), '自动地区线路命名风格已保存')
             }}
             generatedGroups={generatedGroups}
+            sourceGeneratedGroups={sourceGeneratedGroups}
             currentSources={currentSources}
             totalNodes={totalNodes}
             enabledSources={enabledSources}
@@ -1236,8 +1319,8 @@ export function App() {
             topbarActionHost={topbarActionHost}
             dirty={policyDirty}
             busy={busy}
-            nodes={snapshot.nodes}
-            generatedGroups={generatedGroups}
+            nodes={selectedPolicyNodes}
+            generatedGroups={selectedPolicyGeneratedGroups}
             ruleSets={snapshot.ruleSetLibrary.items}
             onChange={setPolicyDraft}
             onSave={() => void savePolicy()}
@@ -1270,6 +1353,7 @@ export function App() {
               setPreviewOpen={setPresetPreviewOpen}
             />}
             policies={snapshot.policyLibrary.items}
+            sources={snapshot.sources}
             activePolicyId={snapshot.policyLibrary.activeId}
             selectedPolicyId={selectedPolicyId}
             policyDirty={policyDirty}
@@ -1277,6 +1361,8 @@ export function App() {
             onCreateBlank={(name) => { void (async () => { if (await startBlankPolicy(name)) { setPolicyImportOpen(false); setPolicyEditorOpen(true) } })() }}
             onImportTemplate={() => { setPresetCandidate(null); setPresetPreviewOpen(false); setPolicyImportOpen(true) }}
             onEditPolicy={(id) => { void (async () => { if (await selectSavedPolicy(id)) setPolicyEditorOpen(true) })() }}
+            onDuplicatePolicy={(id) => void duplicatePolicy(id)}
+            onSaveSourceSelection={savePolicySourceSelection}
             onRenamePolicy={(id, name) => renamePolicy(id, name)}
             onSetPolicyPinned={(id, pinned) => { void setPolicyPinned(id, pinned) }}
             onActivatePolicy={(id) => void activatePolicy(id)}
@@ -1313,6 +1399,7 @@ export function App() {
 
           {page === 'profile' && <ProfilePage
             snapshot={snapshot}
+            sources={activePolicySources}
             copyProfile={() => void copyProfileUrl()}
             saveName={(name) => void saveProfileName(name)}
             setTrafficSource={(sourceId) => void setProfileTrafficSource(sourceId)}
@@ -1804,9 +1891,12 @@ function SourcePage(props: {
   snapshot: AppSnapshot | null
   settings: AppSettings | null
   savedSettings: AppSettings | null
+  currentPolicyName: string
+  selectedSourceIds: PolicySourceSelection
   onAutoGroupNamePartsChange: (parts: string[]) => void
   saveAutoGroupNameParts: (parts: string[]) => void
   generatedGroups: GeneratedPolicyGroup[]
+  sourceGeneratedGroups: GeneratedPolicyGroup[]
   currentSources: Source[]
   totalNodes: number
   enabledSources: number
@@ -1831,6 +1921,7 @@ function SourcePage(props: {
   const activeBatchTask = props.sourceSyncTasks.find((task) => task.active && task.kind === 'all') ?? null
   const activeSingleTasks = props.sourceSyncTasks.filter((task) => task.active && task.kind === 'single')
   const hiddenSingleTask = activeSingleTasks.find((task) => !props.currentSources.some((source) => source.id === task.sourceId)) ?? null
+  const selectedSources = props.currentSources.filter((source) => policyUsesSource(props.selectedSourceIds, source.id))
   const overviewTask = activeBatchTask ?? hiddenSingleTask
   const showSyncInOverview = Boolean(overviewTask)
   const anyActiveSync = props.sourceSyncTasks.some((task) => task.active)
@@ -2007,7 +2098,7 @@ function SourcePage(props: {
   return <>
     <div className={'source-overview' + (showSyncInOverview ? ' source-overview-syncing' : '')}>
       <div className="source-overview-details">
-        <strong>{props.enabledSources}<small> / {props.currentSources.length} 个来源已启用</small></strong>
+        <strong>{props.enabledSources}<small> / {selectedSources.length} 个「{props.currentPolicyName}」订阅可刷新</small></strong>
         <span className="source-overview-divider" />
         <strong>{props.totalNodes}<small> 个可用节点</small></strong>
         <span className="source-overview-divider" />
@@ -2020,8 +2111,8 @@ function SourcePage(props: {
           <progress value={overviewTask.completed} max={Math.max(1, overviewTask.total)} />
           <button className="button danger small" type="button" disabled={overviewTask.cancelRequested || overviewTask.pending} onClick={() => props.stopSourceSync(overviewTask.taskId)}>{overviewTask.pending ? '正在准备…' : overviewTask.cancelRequested ? '正在停止…' : '停止刷新'}</button>
         </div> : <>
-          <button className="button secondary" disabled={props.busy || anyActiveSync || !snapshot?.sources.some((source) => source.enabled)} onClick={() => props.onRefreshAll('direct')}>⟳ 更新节点（直连）</button>
-          <button className="button secondary" disabled={props.busy || anyActiveSync || !snapshot?.sources.some((source) => source.enabled) || proxyAvailability !== 'available'} title={proxyAvailability === 'checking' ? '正在检测设置中的代理连接。' : proxyAvailability === 'unavailable' ? '代理当前不可连接，请检查设置中的代理地址和代理程序。' : '使用设置中的代理刷新所有已启用订阅。'} onClick={() => props.onRefreshAll('proxy')}>⟳ 更新节点（代理）</button>
+          <button className="button secondary" disabled={props.busy || anyActiveSync || props.enabledSources === 0} title={`只刷新「${props.currentPolicyName}」选中且已启用的订阅。`} onClick={() => props.onRefreshAll('direct')}>⟳ 更新节点（直连）</button>
+          <button className="button secondary" disabled={props.busy || anyActiveSync || props.enabledSources === 0 || proxyAvailability !== 'available'} title={proxyAvailability === 'checking' ? '正在检测设置中的代理连接。' : proxyAvailability === 'unavailable' ? '订阅代理当前不可连接，请检查代理设置。' : `只通过设置中的代理刷新「${props.currentPolicyName}」选中且已启用的订阅。`} onClick={() => props.onRefreshAll('proxy')}>⟳ 更新节点（代理）</button>
         </>}
         <button className="button primary" disabled={props.busy} onClick={() => props.onNewSource(freshSource())}>＋ 添加订阅</button>
       </div>
@@ -2040,7 +2131,7 @@ function SourcePage(props: {
         const collapsed = props.collapsedSources[source.id] ?? true
         const dirty = draft.name !== source.name || draft.prefix !== source.prefix || draft.regionHint !== source.regionHint || draft.url !== source.url || draft.enabled !== source.enabled || draft.includePrefix !== source.includePrefix || draft.includeFlag !== source.includeFlag || draft.includeCountry !== source.includeCountry || draft.includeOriginalName !== source.includeOriginalName
         const providerNodes = sortProxyNodes((snapshot?.nodes ?? []).filter((node) => node.sourceId === source.id))
-        const sourceGroups = props.generatedGroups.filter((group) => group.sourceId === source.id && group.country !== null)
+        const sourceGroups = props.sourceGeneratedGroups.filter((group) => group.sourceId === source.id && group.country !== null)
         const sourceTasks = props.sourceSyncTasks
           .filter((task) => task.active && task.kind !== 'all' && task.sourceId === source.id)
           .sort((left, right) => Number(right.kind === 'single') - Number(left.kind === 'single'))
@@ -2073,11 +2164,12 @@ function SourcePage(props: {
             </div>
             <div className="source-card-head-actions">
               {dirty && <span className="source-dirty-badge">未保存修改</span>}
+              {!policyUsesSource(props.selectedSourceIds, source.id) && <span className="source-policy-excluded">当前方案未选</span>}
               <label className="switch-label"><input type="checkbox" checked={draft.enabled} onChange={(event) => props.updateDraft(source.id, 'enabled', event.target.checked)} /><span className="switch" />{draft.enabled ? '已启用' : '已暂停'}</label>
               {activeSourceTask ? <>
                 <button className="button secondary small source-refresh-button" type="button" disabled>{activeSourceTask.cancelRequested ? '正在停止…' : activeSourceTask.phase === '等待刷新' ? '等待刷新…' : '刷新中…'}</button>
                 {manualSourceTask && <button className="button danger small source-refresh-button" type="button" disabled={manualSourceTask.cancelRequested || manualSourceTask.pending} onClick={() => props.stopSourceSync(manualSourceTask.taskId)}>{manualSourceTask.pending ? '正在准备…' : manualSourceTask.cancelRequested ? '正在停止…' : '停止刷新'}</button>}
-              </> : <button className="button secondary small source-refresh-button" disabled={props.busy || !draft.url.trim()} onClick={() => props.refreshSource(draft)}>⟳ 刷新订阅</button>}
+              </> : <button className="button secondary small source-refresh-button" disabled={props.busy || !draft.url.trim() || !policyUsesSource(props.selectedSourceIds, source.id)} title={policyUsesSource(props.selectedSourceIds, source.id) ? `刷新「${source.name}」订阅。` : `「${source.name}」未被当前方案选中；请到策略方案中选择。`} onClick={() => props.refreshSource(draft)}>{policyUsesSource(props.selectedSourceIds, source.id) ? '⟳ 刷新订阅' : '当前方案未选'}</button>}
               <button className="button secondary small source-collapse-button" type="button" aria-expanded={!collapsed} aria-controls={`source-extra-${source.id}`} onClick={() => props.toggleSource(source.id)}>{collapsed ? '展开' : '收起'}<i className={'source-collapse-chevron ' + (collapsed ? 'down' : 'up')} aria-hidden="true" /></button>
             </div>
           </div>
@@ -2093,6 +2185,7 @@ function SourcePage(props: {
               <section className="source-settings-section" aria-label={`${source.name}订阅设置`}>
                 <div className="source-settings-heading"><strong>订阅设置</strong></div>
                 <SourceFields source={draft} update={(key, value) => props.updateDraft(source.id, key, value)} />
+                {source.proxyServerNameservers && source.proxyServerNameservers.length > 0 && <p className="hint source-dns-hint">已保留该订阅的 {source.proxyServerNameservers.length} 条代理服务器专用 DNS，生成配置时会按节点服务器域名写入解析策略，供无法通过公共 DNS 解析的节点使用。</p>}
               </section>
               {providerNodes.length > 0 && <SourceNodeInformation sourceId={source.id} sourceName={source.name} groups={sourceGroups} nodes={providerNodes} />}
               <div className="source-card-foot">
@@ -2164,11 +2257,14 @@ function SourcePage(props: {
   </>
 }
 
-function ProfilePage(props: { snapshot: AppSnapshot | null; copyProfile: () => void; saveName: (name: string) => void; setTrafficSource: (sourceId: string) => void; openSettings: () => void; openUsage: () => void; busy: boolean }) {
+function ProfilePage(props: { snapshot: AppSnapshot | null; sources: Source[]; copyProfile: () => void; saveName: (name: string) => void; setTrafficSource: (sourceId: string) => void; openSettings: () => void; openUsage: () => void; busy: boolean }) {
   const snapshot = props.snapshot
   const [profileName, setProfileName] = useState(snapshot?.settings.profileName ?? 'Clash 管家')
   useEffect(() => setProfileName(snapshot?.settings.profileName ?? 'Clash 管家'), [snapshot?.settings.profileName])
-  const selectedTrafficSource = snapshot ? snapshot.sources.find((source) => source.id === snapshot.settings.profileTrafficSourceId) : undefined
+  const configuredTrafficSourceId = snapshot?.settings.profileTrafficSourceId ?? ''
+  const selectedTrafficSource = props.sources.find((source) => source.id === configuredTrafficSourceId)
+  const configuredTrafficSource = snapshot?.sources.find((source) => source.id === configuredTrafficSourceId)
+  const trafficSourceExcluded = Boolean(configuredTrafficSource && !selectedTrafficSource)
   const trafficStatus = snapshot?.trafficStatus ?? '等待连接 Mihomo'
   const connected = trafficStatus.startsWith('已连接')
   const paused = trafficStatus.includes('暂停') || snapshot?.settings.collectEnabled === false
@@ -2179,16 +2275,18 @@ function ProfilePage(props: { snapshot: AppSnapshot | null; copyProfile: () => v
       <div className="profile-steps">
         <article><b>1</b><div><strong>复制地址</strong><span>复制上方本机地址。</span></div></article>
         <article><b>2</b><div><strong>添加远程配置</strong><span>在 Clash Verge 粘贴并保存地址。</span></div></article>
-        <article><b>3</b><div><strong>刷新并启用</strong><span>刷新时同步已启用订阅，再返回最新配置。</span></div></article>
+        <article><b>3</b><div><strong>刷新并启用</strong><span>刷新时同步当前方案选中且已启用的订阅，再返回最新配置。</span></div></article>
       </div>
       <div className="profile-options">
         <label className="field-label">配置名称<input value={profileName} maxLength={64} onChange={(event) => setProfileName(event.target.value)} placeholder="Clash 管家" /></label>
         <button className="button secondary" type="button" disabled={props.busy || !profileName.trim() || profileName === snapshot?.settings.profileName} onClick={() => props.saveName(profileName.trim())}>保存名称</button>
         <label className="field-label profile-traffic-source">在 Clash Verge 显示订阅流量<DropdownSelect value={snapshot?.settings.profileTrafficSourceId ?? ''} onValueChange={props.setTrafficSource}>
           <option value="">不显示</option>
-          {(snapshot?.sources ?? []).map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
+          {trafficSourceExcluded && configuredTrafficSource && <option value={configuredTrafficSource.id} disabled>{configuredTrafficSource.name}（当前方案未选择）</option>}
+          {props.sources.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
         </DropdownSelect></label>
       </div>
+      {trafficSourceExcluded && configuredTrafficSource && <p className="hint">当前方案未选择「{configuredTrafficSource.name}」，profile 不会包含该订阅的套餐信息。请选择当前方案中的订阅，或设为“不显示”。</p>}
       {selectedTrafficSource && <div className="profile-traffic-preview"><strong>{selectedTrafficSource.name} 套餐信息</strong><SourceSubscriptionInfo info={selectedTrafficSource.subscriptionInfo} /></div>}
     </section>
     <div className="profile-explain-grid">
@@ -2210,6 +2308,7 @@ function PolicySchemeManager(props: {
   templateOpen: boolean
   templateContent: ReactNode
   policies: SavedPolicy[]
+  sources: Source[]
   activePolicyId: string
   selectedPolicyId: string | null
   policyDirty: boolean
@@ -2217,6 +2316,8 @@ function PolicySchemeManager(props: {
   onCreateBlank: (name: string) => void
   onImportTemplate: () => void
   onEditPolicy: (id: string) => void
+  onDuplicatePolicy: (id: string) => void
+  onSaveSourceSelection: (id: string, sourceIds: string[] | null) => Promise<boolean>
   onRenamePolicy: (id: string, name: string) => Promise<boolean>
   onSetPolicyPinned: (id: string, pinned: boolean) => void
   onActivatePolicy: (id: string) => void
@@ -2226,7 +2327,27 @@ function PolicySchemeManager(props: {
   const [showCreate, setShowCreate] = useState(false)
   const [renamingId, setRenamingId] = useState('')
   const [renamingName, setRenamingName] = useState('')
+  const [sourceSelectionPolicyId, setSourceSelectionPolicyId] = useState<string | null>(null)
+  const [sourceSelectionDraft, setSourceSelectionDraft] = useState<string[]>([])
   const orderedPolicies = [...props.policies.filter((item) => item.pinned), ...props.policies.filter((item) => !item.pinned)]
+  const sourceSelectionPolicy = props.policies.find((item) => item.id === sourceSelectionPolicyId) ?? null
+  const selectedSourceIds = props.sources.filter((source) => sourceSelectionDraft.includes(source.id)).map((source) => source.id)
+
+  function openSourceSelection(item: SavedPolicy) {
+    setSourceSelectionPolicyId(item.id)
+    setSourceSelectionDraft(item.sourceIds == null ? props.sources.map((source) => source.id) : [...item.sourceIds])
+  }
+
+  function toggleSourceSelection(sourceId: string) {
+    setSourceSelectionDraft((current) => current.includes(sourceId)
+      ? current.filter((id) => id !== sourceId)
+      : [...current, sourceId])
+  }
+
+  async function saveSourceSelection() {
+    if (!sourceSelectionPolicy) return
+    if (await props.onSaveSourceSelection(sourceSelectionPolicy.id, selectedSourceIds)) setSourceSelectionPolicyId(null)
+  }
 
   async function saveRename(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -2260,6 +2381,9 @@ function PolicySchemeManager(props: {
           const isActive = item.id === props.activePolicyId
           const isSelected = item.id === props.selectedPolicyId
           const selectedDirty = isSelected && props.policyDirty
+          const selectedSources = item.sourceIds == null
+            ? props.sources
+            : props.sources.filter((source) => item.sourceIds?.includes(source.id))
           return <article className={'policy-scheme-entry' + (isActive ? ' active' : '') + (isSelected ? ' selected' : '')} key={item.id}>
             <div className="policy-scheme-entry-main">
               {renamingId === item.id
@@ -2279,6 +2403,7 @@ function PolicySchemeManager(props: {
               </> : <>
                 <button className="button secondary small" disabled={props.busy} onClick={() => props.onEditPolicy(item.id)}>编辑</button>
                 <button className={isActive ? 'button secondary small' : 'button primary small'} disabled={props.busy || isActive || selectedDirty} title={selectedDirty ? '请先保存或放弃当前未保存修改' : isActive ? '当前方案已启用' : '启用后更新本机配置'} onClick={() => props.onActivatePolicy(item.id)}>{isActive ? '已启用' : '启用方案'}</button>
+                <button className="button secondary small" type="button" aria-label={`快速复制方案 ${item.name}`} title="创建副本并打开编辑" disabled={props.busy} onClick={() => props.onDuplicatePolicy(item.id)}>快速复制</button>
                 <div className="policy-scheme-maintenance-actions" aria-label="方案维护">
                   <button className={'policy-scheme-icon-button' + (item.pinned ? ' pinned' : '')} type="button" aria-label={(item.pinned ? '取消置顶方案：' : '置顶方案：') + item.name} title={item.pinned ? '取消置顶' : '置顶到方案列表前面'} disabled={props.busy} onClick={() => props.onSetPolicyPinned(item.id, !item.pinned)}>
                     <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 3.5h6l-.6 4 2.6 2.4v1.5H5v-1.5l2.6-2.4L7 3.5Z"/><path d="M10 11.4v5.1"/></svg>
@@ -2292,11 +2417,44 @@ function PolicySchemeManager(props: {
                 </div>
               </>}
             </div>
+            {renamingId !== item.id && <div className="policy-scheme-source-scope" aria-label={`${item.name}订阅范围`}>
+              <strong>已选订阅</strong>
+              <div className="policy-scheme-source-tags">
+                {selectedSources.length > 0
+                  ? selectedSources.map((source) => <span className="policy-scheme-source-tag" key={source.id} title={source.name}>{source.name}</span>)
+                  : <span className="policy-scheme-source-empty">{props.sources.length ? '未选择订阅来源' : '暂无订阅来源'}</span>}
+              </div>
+              <button className="button secondary small" type="button" onClick={() => openSourceSelection(item)} disabled={props.busy}>选择订阅</button>
+            </div>}
           </article>
         })}
       </div> : <div className="policy-scheme-empty"><strong>还没有保存的方案</strong><span>从上方创建空白方案，或选择在线模板。</span></div>}
       </section>}
     </section>
+    {sourceSelectionPolicy && createPortal(<div className="policy-visual-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSourceSelectionPolicyId(null) }}>
+      <section className="policy-visual-settings-dialog policy-source-selection-dialog" role="dialog" aria-modal="true" aria-labelledby="policy-source-selection-title">
+        <header>
+          <strong id="policy-source-selection-title" title={sourceSelectionPolicy.name}>选择「{sourceSelectionPolicy.name}」的订阅</strong>
+        </header>
+        <div className="policy-visual-settings-scroll policy-source-selection-list">
+          {props.sources.length > 0 ? props.sources.map((source) => <label className="policy-source-selection-option" key={source.id}>
+            <input type="checkbox" checked={sourceSelectionDraft.includes(source.id)} onChange={() => toggleSourceSelection(source.id)} />
+            <strong title={source.name}>{source.name}</strong>
+            <small>
+              {!source.enabled && <span>已暂停更新</span>}
+              <span>{source.nodeCount} 个节点</span>
+            </small>
+          </label>) : <p className="policy-source-selection-empty">暂无订阅来源</p>}
+        </div>
+        <footer>
+          <span role="status">已选 {selectedSourceIds.length} 项</span>
+          <div className="form-actions">
+            <button className="button secondary small" type="button" onClick={() => setSourceSelectionPolicyId(null)}>取消</button>
+            <button className="button primary small" type="button" disabled={props.busy} onClick={() => void saveSourceSelection()}>{props.busy ? '正在保存…' : '保存选择'}</button>
+          </div>
+        </footer>
+      </section>
+    </div>, document.body)}
   </>
 }
 

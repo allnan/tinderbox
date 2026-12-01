@@ -502,6 +502,57 @@ fn controller_address(value: &str) -> Result<String, String> {
     Ok(format!("{host}:{port}"))
 }
 
+fn node_server_domain(node: &ProxyNode) -> Option<String> {
+    let server = node.config.get("server").and_then(Value::as_str)?.trim();
+    if server.is_empty() || server.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    if !server.contains('.')
+        || server
+            .chars()
+            .any(|ch| ch.is_whitespace() || matches!(ch, '/' | '\\' | '[' | ']' | ':'))
+    {
+        return None;
+    }
+    let domain = server.trim_end_matches('.');
+    (!domain.is_empty()).then(|| domain.to_lowercase())
+}
+
+/// 只有服务商提供专用 DNS 的来源才需要把它的节点服务器域名交给该 DNS 解析。
+/// Mihomo 在 `proxy-server-nameserver` 留空时，会让节点域名查询遵循
+/// `nameserver-policy`、`nameserver` 和 `fallback`；这里用精确域名策略保留来源对应关系，
+/// 并让其它域名仍通过系统 DNS 查询。
+fn dns_config_value(nodes: &[ProxyNode], sources: &[Source]) -> Option<Value> {
+    let mut sources_by_id = HashMap::<&str, &Source>::new();
+    for source in sources {
+        sources_by_id.insert(source.id.as_str(), source);
+    }
+    let mut policy = Map::new();
+    for node in nodes {
+        let Some(source) = sources_by_id.get(node.source_id.as_str()) else {
+            continue;
+        };
+        if source.proxy_server_nameservers.is_empty() {
+            continue;
+        }
+        let Some(domain) = node_server_domain(node) else {
+            continue;
+        };
+        if policy.contains_key(&domain) {
+            continue;
+        }
+        policy.insert(domain, json!(&source.proxy_server_nameservers));
+    }
+    if policy.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "enable": true,
+        "nameserver-policy": Value::Object(policy),
+        "nameserver": ["system"],
+    }))
+}
+
 pub fn generate_profile(
     nodes: &[ProxyNode],
     sources: &[Source],
@@ -576,6 +627,9 @@ pub fn generate_profile(
     );
     if !settings.controller_secret.is_empty() {
         root.insert("secret".into(), json!(settings.controller_secret));
+    }
+    if let Some(dns) = dns_config_value(nodes, sources) {
+        root.insert("dns".into(), dns);
     }
     root.insert("proxies".into(), Value::Array(proxy_values));
     root.insert("proxy-groups".into(), Value::Array(output_groups));
@@ -653,4 +707,139 @@ pub fn ordered_policy_rules<'a>(policy: &'a PolicyConfig) -> Vec<&'a PolicyRule>
     }
     ordinary_rules.extend(match_rules);
     ordinary_rules
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{default_policy, AppSettings};
+    use serde_json::json;
+
+    fn source(id: &str, nameservers: &[&str]) -> Source {
+        Source {
+            id: id.into(),
+            name: id.into(),
+            prefix: id.into(),
+            url: format!("https://{id}.example.test/subscription"),
+            enabled: true,
+            include_prefix: true,
+            include_flag: true,
+            include_country: true,
+            include_original_name: true,
+            region_hint: String::new(),
+            node_count: 1,
+            last_updated: String::new(),
+            last_error: String::new(),
+            subscription_info: None,
+            proxy_server_nameservers: nameservers.iter().map(|value| value.to_string()).collect(),
+        }
+    }
+
+    fn node(source_id: &str, order: usize) -> ProxyNode {
+        let display_name = format!("[{source_id}] 香港 {order}");
+        ProxyNode {
+            id: format!("{source_id}-{order}"),
+            source_id: source_id.into(),
+            source_name: source_id.into(),
+            source_prefix: source_id.into(),
+            original_name: format!("香港 {order}"),
+            display_name: display_name.clone(),
+            country: "香港".into(),
+            config: serde_json::json!({
+                "name": display_name,
+                "type": "anytls",
+                "server": format!("{source_id}.example.test"),
+                "port": 443,
+                "password": "example-secret"
+            }),
+        }
+    }
+
+    fn generated_yaml(nodes: &[ProxyNode], sources: &[Source]) -> String {
+        generate_profile(nodes, sources, &default_policy(), &AppSettings::default())
+            .expect("生成配置失败")
+    }
+
+    #[test]
+    fn omits_dns_section_without_provider_nameservers() {
+        let sources = vec![source("alpha", &[])];
+        let yaml = generated_yaml(&[node("alpha", 1)], &sources);
+        let parsed: Value = serde_yaml::from_str(&yaml).expect("配置应为合法 YAML");
+        assert!(parsed.get("dns").is_none());
+    }
+
+    #[test]
+    fn writes_nameserver_policy_per_provider_server_domain() {
+        let sources = vec![
+            source("alpha", &["https://dns.alpha.test/dns-query"]),
+            source(
+                "beta",
+                &[
+                    "https://dns.beta.test/dns-query",
+                    "https://dns.beta2.test/dns-query",
+                ],
+            ),
+        ];
+        let nodes = vec![node("alpha", 1), node("beta", 1)];
+        let yaml = generated_yaml(&nodes, &sources);
+        let parsed: Value = serde_yaml::from_str(&yaml).expect("配置应为合法 YAML");
+        let dns = parsed.get("dns").expect("存在专用 DNS 时必须输出 dns 段");
+        assert_eq!(dns.get("enable").and_then(Value::as_bool), Some(true));
+        assert!(dns.get("enhanced-mode").is_none());
+        assert!(dns.get("ipv6").is_none());
+        assert!(dns.get("fake-ip-range").is_none());
+        assert!(
+            dns.get("proxy-server-nameserver").is_none(),
+            "保持 proxy-server-nameserver 留空，让 Mihomo 使用 nameserver-policy"
+        );
+        let policy = dns
+            .get("nameserver-policy")
+            .and_then(Value::as_object)
+            .expect("缺少 nameserver-policy");
+        assert_eq!(policy.len(), 2);
+        assert_eq!(
+            policy.get("alpha.example.test").and_then(Value::as_array),
+            Some(&vec![json!("https://dns.alpha.test/dns-query")])
+        );
+        assert_eq!(
+            policy.get("beta.example.test").and_then(Value::as_array),
+            Some(&vec![
+                json!("https://dns.beta.test/dns-query"),
+                json!("https://dns.beta2.test/dns-query"),
+            ])
+        );
+        assert_eq!(
+            dns.get("nameserver").and_then(Value::as_array),
+            Some(&vec![json!("system")]),
+            "普通域名继续使用系统 DNS"
+        );
+    }
+
+    #[test]
+    fn skips_nameservers_from_sources_without_nodes() {
+        let sources = vec![
+            source("alpha", &["https://dns.alpha.test/dns-query"]),
+            source("beta", &["https://dns.beta.test/dns-query"]),
+        ];
+        let yaml = generated_yaml(&[node("alpha", 1)], &sources);
+        let parsed: Value = serde_yaml::from_str(&yaml).expect("配置应为合法 YAML");
+        let policy = parsed
+            .get("dns")
+            .and_then(|dns| dns.get("nameserver-policy"))
+            .and_then(Value::as_object)
+            .expect("应输出域名策略");
+        assert!(policy.contains_key("alpha.example.test"));
+        assert!(!policy.contains_key("beta.example.test"));
+    }
+
+    #[test]
+    fn keeps_generated_proxies_and_rules_beside_dns() {
+        let sources = vec![source("alpha", &["https://dns.alpha.test/dns-query"])];
+        let yaml = generated_yaml(&[node("alpha", 1)], &sources);
+        let parsed: Value = serde_yaml::from_str(&yaml).expect("配置应为合法 YAML");
+        assert!(parsed.get("proxies").and_then(Value::as_array).is_some());
+        assert!(parsed.get("proxy-groups").and_then(Value::as_array).is_some());
+        assert!(parsed.get("rules").and_then(Value::as_array).is_some());
+    }
+
 }

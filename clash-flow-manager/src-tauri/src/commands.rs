@@ -191,6 +191,23 @@ pub fn policy_activate(state: State<'_, SharedState>, id: String) -> Result<(), 
 }
 
 #[tauri::command]
+pub fn policy_duplicate(
+    state: State<'_, SharedState>,
+    id: String,
+) -> Result<crate::model::PolicySaveResult, String> {
+    service::duplicate_policy_entry(&state, &id)
+}
+
+#[tauri::command]
+pub fn policy_source_selection_save(
+    state: State<'_, SharedState>,
+    policy_id: String,
+    source_ids: Option<Vec<String>>,
+) -> Result<crate::model::PolicyLibrary, String> {
+    service::save_policy_source_selection(&state, &policy_id, source_ids)
+}
+
+#[tauri::command]
 pub fn policy_rename(
     state: State<'_, SharedState>,
     id: String,

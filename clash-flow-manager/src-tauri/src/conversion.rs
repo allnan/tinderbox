@@ -899,6 +899,56 @@ pub fn parse_subscription(body: &str, content_type: &str) -> Result<Vec<Value>, 
     Err(response_format_hint(trimmed, content_type))
 }
 
+const MAX_PROXY_SERVER_NAMESERVERS: usize = 8;
+
+fn nameservers_from_config(parsed: &Value) -> Vec<String> {
+    let raw = parsed
+        .get("dns")
+        .and_then(|dns| dns.get("proxy-server-nameserver"));
+    let entries = match raw {
+        Some(Value::String(value)) => vec![value.as_str()],
+        Some(Value::Array(values)) => values.iter().filter_map(Value::as_str).collect(),
+        _ => return Vec::new(),
+    };
+    let mut nameservers = Vec::new();
+    for entry in entries {
+        let value = entry.trim();
+        if value.is_empty() || value.len() > 220 {
+            continue;
+        }
+        if nameservers.iter().any(|existing| existing == value) {
+            continue;
+        }
+        nameservers.push(value.to_string());
+        if nameservers.len() >= MAX_PROXY_SERVER_NAMESERVERS {
+            break;
+        }
+    }
+    nameservers
+}
+
+/// 读取订阅自带的代理服务器专用 DNS（Clash YAML 的 dns.proxy-server-nameserver）。
+/// 部分服务商的节点域名只能通过其专属 DoH 解析到可用地址，合并订阅时必须保留此配置。
+/// 支持直接返回的 Clash YAML 与 Base64 包装的 Clash YAML；无法识别时返回空列表。
+pub fn parse_subscription_dns(body: &str) -> Vec<String> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if let Ok(parsed) = serde_yaml::from_str::<Value>(trimmed) {
+        let nameservers = nameservers_from_config(&parsed);
+        if !nameservers.is_empty() {
+            return nameservers;
+        }
+    }
+    if let Some(decoded) = decode_base64_text(trimmed) {
+        if let Ok(parsed) = serde_yaml::from_str::<Value>(&decoded) {
+            return nameservers_from_config(&parsed);
+        }
+    }
+    Vec::new()
+}
+
 fn stable_node_id(source_id: &str, config: &Value, stable_name: &str, index: usize) -> String {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     use std::hash::{Hash, Hasher};
@@ -1059,5 +1109,87 @@ fn format_node_name(
         original_name.to_string()
     } else {
         parts.join(" ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::engine::general_purpose;
+
+    const DNS_YAML: &str = r#"
+mixed-port: 7890
+dns:
+  enable: true
+  proxy-server-nameserver:
+    - 'https://cn.example.test:44443/dns-query/secret-a'
+    - https://hk.example.test:44443/dns-query/secret-b
+proxies:
+  - { name: '香港 01', type: anytls, server: node.example.test, port: 443, password: secret }
+"#;
+
+    #[test]
+    fn extracts_proxy_server_nameservers_from_clash_yaml() {
+        assert_eq!(
+            parse_subscription_dns(DNS_YAML),
+            vec![
+                "https://cn.example.test:44443/dns-query/secret-a".to_string(),
+                "https://hk.example.test:44443/dns-query/secret-b".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn extracts_single_string_nameserver_and_drops_duplicates() {
+        let single = "dns:
+  proxy-server-nameserver: 'tls://1.1.1.1:853'
+proxies: []
+";
+        assert_eq!(
+            parse_subscription_dns(single),
+            vec!["tls://1.1.1.1:853".to_string()]
+        );
+
+        let duplicated = "dns:
+  proxy-server-nameserver: ['https://doh.example.test/dns-query', 'https://doh.example.test/dns-query']
+";
+        assert_eq!(
+            parse_subscription_dns(duplicated),
+            vec!["https://doh.example.test/dns-query".to_string()]
+        );
+    }
+
+    #[test]
+    fn extracts_nameservers_from_base64_wrapped_yaml() {
+        let encoded = general_purpose::STANDARD.encode(DNS_YAML);
+        let nameservers = parse_subscription_dns(&encoded);
+        assert_eq!(nameservers.len(), 2);
+        assert!(nameservers[0].contains("/dns-query/secret-a"));
+    }
+
+    #[test]
+    fn ignores_subscriptions_without_proxy_server_nameservers() {
+        assert!(parse_subscription_dns("").is_empty());
+        assert!(parse_subscription_dns("proxies: []").is_empty());
+        assert!(parse_subscription_dns("dns:
+  enable: true
+  nameserver: [1.1.1.1]").is_empty());
+        // 分享链接订阅没有 Clash DNS 段
+        assert!(parse_subscription_dns("dm1lc3M6Ly9leGFtcGxl").is_empty());
+    }
+
+    #[test]
+    fn caps_nameserver_count() {
+        let mut yaml = String::from("dns:
+  proxy-server-nameserver:
+");
+        for index in 0..12 {
+            yaml.push_str(&format!("    - 'https://dns{index}.example.test/dns-query'
+"));
+        }
+        assert_eq!(
+            parse_subscription_dns(&yaml).len(),
+            MAX_PROXY_SERVER_NAMESERVERS
+        );
     }
 }

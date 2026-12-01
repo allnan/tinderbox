@@ -197,6 +197,7 @@ pub fn restore(state: &AppState, mut bundle: BackupBundle) -> Result<(), String>
             config: bundle.policy.clone(),
             updated_at: chrono::Local::now().to_rfc3339(),
             pinned: false,
+            source_ids: None,
         });
     }
     if !bundle
@@ -206,6 +207,16 @@ pub fn restore(state: &AppState, mut bundle: BackupBundle) -> Result<(), String>
         .any(|item| item.id == bundle.policy_library.active_id)
     {
         bundle.policy_library.active_id = bundle.policy_library.items[0].id.clone();
+    }
+    let known_source_ids = bundle
+        .sources
+        .iter()
+        .map(|source| source.id.as_str())
+        .collect::<HashSet<_>>();
+    for saved in &mut bundle.policy_library.items {
+        if let Some(source_ids) = &mut saved.source_ids {
+            source_ids.retain(|id| known_source_ids.contains(id.as_str()));
+        }
     }
     crate::rule_sets::normalize_policy_library(
         &mut bundle.policy_library,
@@ -219,14 +230,34 @@ pub fn restore(state: &AppState, mut bundle: BackupBundle) -> Result<(), String>
         .map(|item| item.config.clone())
         .unwrap_or(bundle.policy);
 
+    let active_source_ids = bundle
+        .policy_library
+        .active_source_ids()
+        .map(|ids| ids.to_vec());
+    let selected_sources = bundle
+        .sources
+        .iter()
+        .filter(|source| {
+            crate::model::policy_source_selected(active_source_ids.as_deref(), &source.id)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let selected_nodes = bundle
+        .nodes
+        .iter()
+        .filter(|node| {
+            crate::model::policy_source_selected(active_source_ids.as_deref(), &node.source_id)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+
     let yaml = crate::policy::generate_profile(
-        &bundle.nodes,
-        &bundle.sources,
+        &selected_nodes,
+        &selected_sources,
         &bundle.policy,
         &bundle.settings,
     )?;
-    let selected_info = bundle
-        .sources
+    let selected_info = selected_sources
         .iter()
         .find(|source| source.id == bundle.settings.profile_traffic_source_id)
         .and_then(|source| source.subscription_info.as_ref());
