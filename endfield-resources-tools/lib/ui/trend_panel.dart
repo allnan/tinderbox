@@ -34,6 +34,10 @@ class _TrendPanelState extends State<TrendPanel> {
     final compact = MediaQuery.sizeOf(context).width < 560;
 
     return SurfacePanel(
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 12 : 22,
+        vertical: compact ? 16 : 22,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -52,7 +56,7 @@ class _TrendPanelState extends State<TrendPanel> {
                 ],
               );
               final controls = _combinedControls(
-                narrow: constraints.maxWidth < 380,
+                small: constraints.maxWidth < 520,
               );
               final chips = _kindChips();
               if (constraints.maxWidth >= 860) {
@@ -83,11 +87,24 @@ class _TrendPanelState extends State<TrendPanel> {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  title,
+                  Row(
+                    children: [
+                      title,
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerRight,
+                            child: controls,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                   const SizedBox(height: 10),
                   chips,
-                  const SizedBox(height: 8),
-                  Align(alignment: Alignment.centerRight, child: controls),
                 ],
               );
             },
@@ -199,13 +216,14 @@ class _TrendPanelState extends State<TrendPanel> {
     );
   }
 
-  Widget _combinedControls({required bool narrow}) {
+  Widget _combinedControls({required bool small}) {
     final rangeSegments = <Widget>[
       for (final option in const [(7, '7 天'), (30, '30 天'), (0, '全部')])
         _controlSegment(
           key: ValueKey('range-${option.$1}'),
           label: option.$2,
           selected: _range == option.$1,
+          small: small,
           onTap: () => setState(() {
             _range = option.$1;
             _selected = null;
@@ -218,50 +236,41 @@ class _TrendPanelState extends State<TrendPanel> {
           key: ValueKey('mode-${mode.name}'),
           label: mode == TrendMode.both ? '获取 / 支出' : '余额走势',
           selected: _mode == mode,
+          small: small,
           onTap: () => setState(() {
             _mode = mode;
             _selected = null;
           }),
         ),
     ];
-    final content = narrow
-        ? Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Row(mainAxisSize: MainAxisSize.min, children: rangeSegments),
-              const SizedBox(height: 2),
-              Row(mainAxisSize: MainAxisSize.min, children: modeSegments),
-            ],
-          )
-        : Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ...rangeSegments,
-              Container(
-                width: 1,
-                height: 14,
-                margin: const EdgeInsets.symmetric(horizontal: 3),
-                color: AppColors.line,
-              ),
-              ...modeSegments,
-            ],
-          );
-    return content;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ...rangeSegments,
+        Container(
+          width: 1,
+          height: small ? 10 : 14,
+          margin: EdgeInsets.symmetric(horizontal: small ? 2 : 3),
+          color: AppColors.line,
+        ),
+        ...modeSegments,
+      ],
+    );
   }
 
   Widget _controlSegment({
     required Key key,
     required String label,
     required bool selected,
+    required bool small,
     required VoidCallback onTap,
   }) => InkWell(
     key: key,
     borderRadius: BorderRadius.circular(7),
     onTap: onTap,
     child: Container(
-      height: 28,
-      padding: const EdgeInsets.symmetric(horizontal: 8),
+      height: small ? 24 : 28,
+      padding: EdgeInsets.symmetric(horizontal: small ? 4 : 8),
       alignment: Alignment.center,
       decoration: BoxDecoration(
         color: selected ? AppColors.raised : Colors.transparent,
@@ -273,7 +282,7 @@ class _TrendPanelState extends State<TrendPanel> {
       child: Text(
         label,
         style: TextStyle(
-          fontSize: 11,
+          fontSize: small ? 9.5 : 11,
           fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
           color: selected ? AppColors.text : AppColors.muted,
         ),
@@ -417,9 +426,18 @@ class _TrendPanelState extends State<TrendPanel> {
     final left = (anchorX - bubbleWidth / 2)
         .clamp(4.0, math.max(4.0, chartWidth - bubbleWidth - 4))
         .toDouble();
-    final dateLabel = selected.previousDate == null
-        ? displayDate(selected.date)
-        : '${shortDate(selected.previousDate!)} → ${shortDate(selected.date)} · ${selected.intervalDays} 天';
+    // Consecutive game days show the actual day; a real gap shows the days the
+    // interval covers (the previous snapshot day itself is excluded).
+    final coveredStart = selected.previousDate == null
+        ? null
+        : DateTime(
+            selected.previousDate!.year,
+            selected.previousDate!.month,
+            selected.previousDate!.day + 1,
+          );
+    final dateLabel = coveredStart == null || selected.intervalDays <= 1
+        ? shortDate(selected.date)
+        : '${shortDate(coveredStart)} → ${shortDate(selected.date)} · ${selected.intervalDays} 天';
     return Positioned(
       left: left,
       // Anchor the bubble just above the plot, so bars stay fully readable.

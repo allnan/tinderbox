@@ -154,13 +154,16 @@ void main() {
     await mouse.moveTo(origin + firstBar.center);
     await tester.pump();
     expect(find.text('+800 玉'), findsOneWidget);
+    // Consecutive game days show only the day, not a one-day range.
+    expect(find.text('10/26'), findsOneWidget);
+    expect(find.textContaining('· 1 天'), findsNothing);
 
     await mouse.moveTo(
       origin + Offset(lastBar.left + lastBar.width / 4, lastBar.center.dy),
     );
     await tester.pump();
     expect(find.text('+950 玉'), findsOneWidget);
-    expect(find.text('10/27 → 10/30 · 3 天'), findsOneWidget);
+    expect(find.text('10/28 → 10/30 · 3 天'), findsOneWidget);
 
     await tester.tapAt(
       origin + Offset(firstBar.left + firstBar.width / 4, firstBar.center.dy),
